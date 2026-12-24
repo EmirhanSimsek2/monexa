@@ -7,6 +7,9 @@
   "name": "monexa",
   "main": "worker/index.ts",
   "compatibility_date": "2026-12-22",
+  "workers_dev": true,
+  // Addresses of old versions would stay open, with their old code and the same database
+  "preview_urls": false,
   "observability": {
     "enabled": true,
     "traces": {
