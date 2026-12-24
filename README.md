@@ -35,7 +35,7 @@ flowchart LR
 ```
 
 - **Sync:** the app sends only what changed, together with the revision it is based on. If another device was faster, the Worker refuses the change, and the app loads and merges. When the same entry was changed on both devices, it asks which version to keep.
-- **Sign-in:** there is one owner and one password, kept as a salted PBKDF2 hash. Sessions use an `HttpOnly`, `SameSite=Strict` cookie.
+- **Sign-in:** there is one owner and one password, kept as a salted PBKDF2 hash. Sessions use an `HttpOnly`, `SameSite=Strict` cookie. Wrong passwords are limited per network and in total.
 - **Money logic:** balances, installments and currency conversion are pure functions in `src/utils/`, covered by unit tests.
 
 ## Run it locally
@@ -64,7 +64,7 @@ npm test
 npm run build
 ```
 
-The unit tests cover accounting, money formats, sync, backups and imports. The interface and the Worker have no automated tests yet.
+The unit tests cover accounting, money formats, sync, backups and imports. The interface and most of the Worker have no automated tests yet.
 
 ## Deploy your own
 
