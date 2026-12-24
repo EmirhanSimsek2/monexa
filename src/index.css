@@ -1,0 +1,128 @@
+@import "tailwindcss";
+
+/* The theme is the class on <html>, not the system setting */
+@custom-variant light (&:where(html.light *));
+
+/* Theme colours as utilities: bg-tint, border-line, divide-line ... */
+@theme inline {
+  --color-line: var(--border-subtle);
+  --color-line-strong: var(--border-strong);
+  --color-strip: var(--bg-strip);
+  --color-key: var(--bg-key);
+  --color-tint: var(--tint);
+  --color-tint-strong: var(--tint-strong);
+  --color-transfer: var(--accent-transfer);
+  --color-ink: var(--text-primary);
+  --color-ink-muted: var(--text-muted);
+}
+
+:root {
+  --bg-app: #18181b;
+  --bg-surface: #1f1f23;
+  --bg-elevated: #27272c;
+  --bg-input: #2c2c32;
+  --bg-strip: #1c1c21;
+  --bg-key: #202026;
+  --tint: rgb(255 255 255 / 5%);
+  --tint-strong: rgb(255 255 255 / 10%);
+  --border-subtle: #313138;
+  --border-strong: #3a3a44;
+  --text-primary: #f4f4f5;
+  --text-secondary: #a1a1aa;
+  --text-muted: #9a9aa3; /* at least 4.5:1 on every surface */
+  --accent-expense: #ef5350;
+  --accent-income: #4a90e2;
+  --accent-transfer: #e4e4e7;
+}
+
+html.light {
+  --bg-app: #f4f4f6;
+  --bg-surface: #ffffff;
+  --bg-elevated: #f9fafb;
+  --bg-input: #f1f2f6;
+  --bg-strip: #eeeef1;
+  --bg-key: #e8e8ec;
+  --tint: rgb(0 0 0 / 5%);
+  --tint-strong: rgb(0 0 0 / 8%);
+  --border-subtle: #e4e4e7;
+  --border-strong: #d4d4d8;
+  --text-primary: #18181b;
+  --text-secondary: #52525b;
+  --text-muted: #5f5f68; /* at least 4.5:1 on every surface */
+  --accent-expense: #e53935;
+  --accent-income: #1e88e5;
+  --accent-transfer: #27272a;
+}
+
+* {
+  -webkit-tap-highlight-color: transparent;
+}
+
+body {
+  background-color: var(--bg-app);
+  color: var(--text-primary);
+  font-family: -apple-system, BlinkMacSystemFont, "SF Pro Text", "Inter", "Segoe UI", Roboto, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+
+/* An installed app on iOS would let the whole page be pulled down */
+html,
+body {
+  overscroll-behavior-y: none;
+}
+
+/*
+ * Keeps full-screen views below the clock when the app is installed on iOS, where the page also covers the status bar.
+ * The strip is dark in both themes, because iOS always writes white on it.
+ */
+.safe-top {
+  border-top: env(safe-area-inset-top, 0px) solid #1f1f23;
+}
+
+/* `--app-height` is set only where the browser reports a wrong height, see `utils/viewport.ts`. */
+.app-height { height: var(--app-height, 100dvh); }
+.fixed.inset-0 {
+  bottom: auto;
+  height: var(--app-height, 100%);
+}
+
+.app-bg { background-color: var(--bg-app); }
+.surface-bg { background-color: var(--bg-surface); }
+.elevated-bg { background-color: var(--bg-elevated); }
+.input-bg { background-color: var(--bg-input); }
+.subtle-border { border-color: var(--border-subtle); }
+.text-primary { color: var(--text-primary); }
+.text-secondary { color: var(--text-secondary); }
+.text-muted { color: var(--text-muted); }
+
+input::placeholder {
+  color: var(--text-muted);
+}
+
+/* iOS zooms the page when a field with smaller text gets the focus */
+@media (pointer: coarse) {
+  input:not(.text-xl),
+  select,
+  textarea {
+    font-size: 16px;
+  }
+}
+
+/* Unlayered, so it also applies to fields with outline-none */
+:is(a, button, input, select, textarea, [role="button"]):focus-visible {
+  outline: 2px solid var(--accent-income);
+  outline-offset: -2px;
+}
+
+/* Custom slim scrollbar */
+::-webkit-scrollbar {
+  width: 5px;
+  height: 5px;
+}
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+::-webkit-scrollbar-thumb {
+  background: rgba(161, 161, 170, 0.25);
+  border-radius: 9999px;
+}

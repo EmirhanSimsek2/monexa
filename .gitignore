@@ -1,0 +1,23 @@
+node_modules
+dist
+.wrangler
+*.log
+*.tsbuildinfo
+
+# Local settings and secrets
+.env
+.env.*
+.dev.vars*
+
+# Your Cloudflare ids: copy wrangler.example.jsonc
+wrangler.jsonc
+
+# Data exported from the app
+monexa*.json
+*.xlsx
+*.csv
+
+# Local tooling
+.claude/settings.local.json
+.claude/launch.json
+.vscode
