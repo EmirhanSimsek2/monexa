@@ -4,8 +4,9 @@ import { useT } from '../i18n/translations';
 import { formatDay, formatMoney, formatWhole, round2 } from '../utils/format';
 import type { Forecast } from '../utils/forecast';
 
-const HEIGHT = 240;
-const PAD = { top: 26, right: 16, bottom: 26, left: 72 };
+const HEIGHT = 256;
+/** At the bottom there is room for the days and, above them, for the label of a lowest point on the last line. */
+const PAD = { top: 26, right: 16, bottom: 42, left: 72 };
 
 /** Round steps that give about four lines from `min` to `max`. There are at least two, also when both are the same. */
 export function getTicks(min: number, max: number): number[] {
@@ -149,10 +150,11 @@ export const ForecastChart: React.FC<{ forecast: Forecast; before?: Forecast; la
           stroke="var(--bg-surface)"
           strokeWidth={2}
         />
+        {/* Below its point, because the line is never below the lowest one */}
         {index === null && (
           <text
             x={x(lowIndex)}
-            y={y(forecast.lowest.balance) - 10}
+            y={y(forecast.lowest.balance) + 18}
             textAnchor={lowIndex > last * 0.8 ? 'end' : lowIndex < last * 0.2 ? 'start' : 'middle'}
             className="text-[11px] font-semibold fill-ink"
             stroke="var(--bg-surface)"

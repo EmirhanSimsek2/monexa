@@ -26,6 +26,7 @@ import {
 } from '../utils/format';
 import { BudgetSuggestDialog } from './BudgetSuggestDialog';
 import { readAmount } from '../utils/importExport';
+import { PIE, placePieLabels } from '../utils/pieLabels';
 import { Dialog } from './Dialog';
 
 export const StatsTab: React.FC = () => {
@@ -219,6 +220,8 @@ export const StatsTab: React.FC = () => {
       return { ...c, ratio, startAngle, endAngle, midAngle };
     });
   }, [categoryStats, activeTotal]);
+
+  const openCategory = (c: (typeof categoryStats)[number]) => setDrilldown({ title: `${c.icon} ${c.name}`, items: c.items });
 
   const describeArc = (cx: number, cy: number, r: number, startAngle: number, endAngle: number) => {
     if (endAngle - startAngle >= Math.PI * 1.999) {
@@ -417,56 +420,30 @@ export const StatsTab: React.FC = () => {
                     {pieSlices.length === 0 ? (
                       <div className="py-14 text-sm text-muted">{t('noData')}</div>
                     ) : (
-                      <svg viewBox="0 0 360 230" className="w-full max-w-sm h-56 overflow-visible" aria-hidden="true">
-                        {pieSlices.map((s) => {
-                          const cx = 180;
-                          const cy = 115;
-                          const r = 74;
-                          const pct = Math.round(s.ratio * 1000) / 10;
-                          const p1x = cx + (r + 4) * Math.cos(s.midAngle);
-                          const p1y = cy + (r + 4) * Math.sin(s.midAngle);
-                          const p2x = cx + (r + 22) * Math.cos(s.midAngle);
-                          const p2y = cy + (r + 22) * Math.sin(s.midAngle);
-                          const isRight = Math.cos(s.midAngle) >= 0;
-                          const p3x = isRight ? p2x + 14 : p2x - 14;
+                      <svg viewBox={`0 0 ${PIE.width} ${PIE.height}`} className="w-full max-w-sm h-56 overflow-visible" aria-hidden="true">
+                        {pieSlices.map((s) => (
+                          <path
+                            key={s.catId}
+                            d={describeArc(PIE.cx, PIE.cy, PIE.r, s.startAngle, s.endAngle)}
+                            fill={s.color}
+                            stroke="var(--bg-app)"
+                            strokeWidth={1.5}
+                            onClick={() => openCategory(s)}
+                            className="cursor-pointer hover:opacity-90"
+                          />
+                        ))}
+                        {placePieLabels(pieSlices).map((label) => {
+                          const s = pieSlices[label.index];
+                          const anchor = label.isRight ? 'start' : 'end';
                           return (
-                            <g
-                              key={s.catId}
-                              onClick={() => setDrilldown({ title: `${s.icon} ${s.name}`, items: s.items })}
-                              className="cursor-pointer hover:opacity-90"
-                            >
-                              <path
-                                d={describeArc(cx, cy, r, s.startAngle, s.endAngle)}
-                                fill={s.color}
-                                stroke="var(--bg-app)"
-                                strokeWidth={1.5}
-                              />
-                              {pct >= 2 && (
-                                <>
-                                  <polyline
-                                    points={`${p1x},${p1y} ${p2x},${p2y} ${p3x},${p2y}`}
-                                    fill="none"
-                                    stroke={s.color}
-                                    strokeWidth={1.2}
-                                  />
-                                  <text
-                                    x={isRight ? p3x + 4 : p3x - 4}
-                                    y={p2y - 2}
-                                    textAnchor={isRight ? 'start' : 'end'}
-                                    className="text-[10px] font-medium fill-ink"
-                                  >
-                                    {s.icon} {s.name.length > 10 ? s.name.slice(0, 9) + '…' : s.name}
-                                  </text>
-                                  <text
-                                    x={isRight ? p3x + 4 : p3x - 4}
-                                    y={p2y + 10}
-                                    textAnchor={isRight ? 'start' : 'end'}
-                                    className="text-[9px] fill-ink-muted"
-                                  >
-                                    {pct.toFixed(1)} %
-                                  </text>
-                                </>
-                              )}
+                            <g key={s.catId} onClick={() => openCategory(s)} className="cursor-pointer hover:opacity-90">
+                              <polyline points={label.line} fill="none" stroke={s.color} strokeWidth={1.2} />
+                              <text x={label.x} y={label.y - 2} textAnchor={anchor} className="text-[10px] font-medium fill-ink">
+                                {s.icon} {s.name.length > 10 ? s.name.slice(0, 9) + '…' : s.name}
+                              </text>
+                              <text x={label.x} y={label.y + 10} textAnchor={anchor} className="text-[9px] fill-ink-muted">
+                                {(Math.round(s.ratio * 1000) / 10).toFixed(1)} %
+                              </text>
                             </g>
                           );
                         })}
@@ -482,7 +459,7 @@ export const StatsTab: React.FC = () => {
                     return (
                       <div
                         key={cat.catId}
-                        {...clickable(() => setDrilldown({ title: `${cat.icon} ${cat.name}`, items: cat.items }))}
+                        {...clickable(() => openCategory(cat))}
                         className="flex items-center justify-between px-4 py-3 hover:bg-tint cursor-pointer"
                       >
                         <div className="flex items-center gap-3 min-w-0">
