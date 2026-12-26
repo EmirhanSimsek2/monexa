@@ -8,7 +8,17 @@ Built with **React 19, TypeScript, Vite, Tailwind CSS v4, Cloudflare Workers and
 
 ## Screenshots
 
-All data shown is made up (`npm run demo:local`). The pictures show the phone layout of an earlier version.
+All data shown is made up (`npm run demo:local`).
+
+### On a computer
+
+![Home page with the money you can use, card debt, a 90-day cash forecast, spending by category and the payments of the next 30 days](docs/screenshots/home.jpg)
+
+| Planning | Table |
+| :---: | :---: |
+| ![Cash forecast with its lowest point and a summary for each month](docs/screenshots/plan.jpg) | ![Table of all entries with search, filters and check boxes](docs/screenshots/table.jpg) |
+
+### On a phone
 
 | Transactions | Statistics | Budget | Accounts |
 | :---: | :---: | :---: | :---: |
@@ -20,7 +30,7 @@ All data shown is made up (`npm run demo:local`). The pictures show the phone la
 - **Credit cards and installments:** separates the billed balance from what is still to come, and splits a purchase into monthly installments that add up to the exact cent.
 - **Statistics and budgets:** spending by category with drill-down, trends, and monthly budgets with a marker for today, suggestions from past months and an optional carry-over.
 - **Several currencies:** each entry keeps the exchange rate it was saved with. Central bank rates and the price of gold can update once a day.
-- **Planning, on a computer or tablet:** a home page, a cash forecast for 30 to 365 days, regular payments found in past entries, "Can I afford it?" with installments, and savings goals.
+- **Planning, on a computer or tablet:** a home page, a cash forecast for 30 to 365 days, regular payments found in past entries, "Can I buy it?" with installments, and savings goals.
 - **Table, on a computer or tablet:** filter, sort and change many entries at once with the keyboard, and compare an account with the bank's Excel or CSV file.
 - **Balance check:** set an account to what the bank shows today, or record a card payment.
 - **Receipt scan:** a photo is read by Workers AI and turned into one expense per category after you check the lines. The photo is not stored.
