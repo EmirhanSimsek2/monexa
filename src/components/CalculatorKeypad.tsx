@@ -1,9 +1,10 @@
-import React from 'react';
+import React, { useRef } from 'react';
 import { Delete, Globe, X } from 'lucide-react';
 import type { SubCurrency, TransactionType } from '../types/finance';
 import { useFinance } from '../context/FinanceContext';
+import { useKeys } from '../hooks/useKeys';
 import { useT } from '../i18n/translations';
-import { evaluateCalculatorExpr, getCurrencySymbol } from '../utils/format';
+import { evaluateCalculatorExpr, getCurrencySymbol, toAmountText } from '../utils/format';
 
 interface CalculatorKeypadProps {
   label: string;
@@ -33,7 +34,7 @@ export const CalculatorKeypad: React.FC<CalculatorKeypadProps> = ({
   const { data } = useFinance();
   const t = useT(data.settings.language);
   const accentBg =
-    txType === 'income' ? 'bg-[#4a90e2] text-white' : 'bg-[#ef5350] text-white';
+    txType === 'income' ? 'bg-income-fill text-white' : 'bg-expense-fill text-white';
 
   const append = (ch: string) => {
     if (ch === ',' || ch === '.') {
@@ -57,7 +58,7 @@ export const CalculatorKeypad: React.FC<CalculatorKeypadProps> = ({
   const handleEquals = () => {
     const val = evaluateCalculatorExpr(expression);
     if (val !== null) {
-      onChangeExpr(String(val).replace('.', ','));
+      onChangeExpr(toAmountText(val));
     }
   };
 
@@ -66,17 +67,33 @@ export const CalculatorKeypad: React.FC<CalculatorKeypadProps> = ({
     onConfirm(val ?? 0);
   };
 
+  const rootRef = useRef<HTMLDivElement | null>(null);
+  useKeys(rootRef, (key) => {
+    const sign = { '*': '×', '/': '÷' }[key] ?? key;
+    if (/^[0-9+\-×÷,.]$/.test(sign)) append(sign);
+    else if (key === 'Backspace') onChangeExpr(expression.slice(0, -1));
+    else if (key === '=') handleEquals();
+    else if (key === 'Enter') handleOk();
+    else return false;
+    return true;
+  });
+
   const previewVal = /[+\-×÷]/.test(expression) ? evaluateCalculatorExpr(expression) : null;
   const symbol = getCurrencySymbol(currency, subCurrencies);
 
   return (
-    <div className="surface-bg border-t subtle-border select-none">
+    // A click must not move the focus to a key, or Enter would press that key again
+    <div
+      ref={rootRef}
+      onMouseDown={(e) => e.preventDefault()}
+      className="surface-bg border-t subtle-border select-none"
+    >
       {/* Header bar */}
-      <div className="flex items-center justify-between px-4 py-2.5 bg-strip border-b subtle-border">
+      <div className="flex items-center justify-between px-4 py-2.5 sm:py-1.5 bg-strip border-b subtle-border">
         <div className="flex items-center gap-2">
           <span className="text-sm font-medium text-secondary">{label}</span>
           {previewVal !== null && (
-            <span className="text-xs px-2 py-0.5 rounded bg-tint-strong text-[#ef5350]">
+            <span className="text-xs px-2 py-0.5 rounded bg-tint-strong text-expense">
               = {symbol} {previewVal.toLocaleString('tr-TR', { minimumFractionDigits: 2 })}
             </span>
           )}
@@ -113,7 +130,7 @@ export const CalculatorKeypad: React.FC<CalculatorKeypadProps> = ({
             key={op}
             type="button"
             onClick={() => append(op)}
-            className="h-12 flex items-center justify-center bg-key hover:bg-line text-secondary active:scale-95 transition cursor-pointer"
+            className="h-12 sm:h-11 flex items-center justify-center bg-key hover:bg-line text-secondary active:scale-95 transition cursor-pointer"
           >
             {op}
           </button>
@@ -124,7 +141,7 @@ export const CalculatorKeypad: React.FC<CalculatorKeypadProps> = ({
             key={n}
             type="button"
             onClick={() => append(n)}
-            className="h-13 flex items-center justify-center hover:bg-tint active:bg-tint-strong transition cursor-pointer"
+            className="h-13 sm:h-11 flex items-center justify-center hover:bg-tint active:bg-tint-strong transition cursor-pointer"
           >
             {n}
           </button>
@@ -132,7 +149,7 @@ export const CalculatorKeypad: React.FC<CalculatorKeypadProps> = ({
         <button
           type="button"
           onClick={handleEquals}
-          className="h-13 flex items-center justify-center bg-key hover:bg-line text-secondary cursor-pointer"
+          className="h-13 sm:h-11 flex items-center justify-center bg-key hover:bg-line text-secondary cursor-pointer"
         >
           =
         </button>
@@ -142,7 +159,7 @@ export const CalculatorKeypad: React.FC<CalculatorKeypadProps> = ({
             key={n}
             type="button"
             onClick={() => append(n)}
-            className="h-13 flex items-center justify-center hover:bg-tint active:bg-tint-strong transition cursor-pointer"
+            className="h-13 sm:h-11 flex items-center justify-center hover:bg-tint active:bg-tint-strong transition cursor-pointer"
           >
             {n}
           </button>
@@ -150,7 +167,7 @@ export const CalculatorKeypad: React.FC<CalculatorKeypadProps> = ({
         <button
           type="button"
           onClick={() => append(',')}
-          className="h-13 flex items-center justify-center bg-key hover:bg-line text-secondary cursor-pointer"
+          className="h-13 sm:h-11 flex items-center justify-center bg-key hover:bg-line text-secondary cursor-pointer"
         >
           ,
         </button>
@@ -160,7 +177,7 @@ export const CalculatorKeypad: React.FC<CalculatorKeypadProps> = ({
             key={n}
             type="button"
             onClick={() => append(n)}
-            className="h-13 flex items-center justify-center hover:bg-tint active:bg-tint-strong transition cursor-pointer"
+            className="h-13 sm:h-11 flex items-center justify-center hover:bg-tint active:bg-tint-strong transition cursor-pointer"
           >
             {n}
           </button>
@@ -169,7 +186,7 @@ export const CalculatorKeypad: React.FC<CalculatorKeypadProps> = ({
           type="button"
           aria-label={t('backspace')}
           onClick={() => onChangeExpr(expression.slice(0, -1))}
-          className="h-13 flex items-center justify-center bg-key hover:bg-line text-secondary cursor-pointer"
+          className="h-13 sm:h-11 flex items-center justify-center bg-key hover:bg-line text-secondary cursor-pointer"
         >
           <Delete className="w-5 h-5" />
         </button>
@@ -177,21 +194,21 @@ export const CalculatorKeypad: React.FC<CalculatorKeypadProps> = ({
         <button
           type="button"
           onClick={() => append('00')}
-          className="h-13 flex items-center justify-center hover:bg-tint text-secondary cursor-pointer"
+          className="h-13 sm:h-11 flex items-center justify-center hover:bg-tint text-secondary cursor-pointer"
         >
           00
         </button>
         <button
           type="button"
           onClick={() => append('0')}
-          className="h-13 flex items-center justify-center hover:bg-tint active:bg-tint-strong transition cursor-pointer"
+          className="h-13 sm:h-11 flex items-center justify-center hover:bg-tint active:bg-tint-strong transition cursor-pointer"
         >
           0
         </button>
         <button
           type="button"
           onClick={handleOk}
-          className={`col-span-2 h-13 flex items-center justify-center font-semibold tracking-wide ${accentBg} active:opacity-90 transition cursor-pointer`}
+          className={`col-span-2 h-13 sm:h-11 flex items-center justify-center font-semibold tracking-wide ${accentBg} active:opacity-90 transition cursor-pointer`}
         >
           {t('ok')}
         </button>

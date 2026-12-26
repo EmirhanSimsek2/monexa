@@ -1,5 +1,5 @@
 // Sets the password of the cloud account without the old one: the first time, or when it is forgotten.
-// Being signed in to Cloudflare (`npx wrangler login`) is the proof that you own it. All devices have to sign in again.
+// Being signed in to Cloudflare (`npx wrangler login`) is the proof that you own it. All devices, and Claude, have to sign in again.
 //   npm run password          the live database
 //   npm run password:local    the database of `npm run dev:worker`
 import { spawnSync } from 'node:child_process';
@@ -71,7 +71,8 @@ console.log('Kaydediliyor...');
 const wrangler = fileURLToPath(new URL('../node_modules/wrangler/bin/wrangler.js', import.meta.url));
 const sql = `INSERT INTO owner_password (id, salt, hash, iterations) VALUES (1, '${salt}', '${hash}', ${ITERATIONS})
   ON CONFLICT (id) DO UPDATE SET salt = excluded.salt, hash = excluded.hash, iterations = excluded.iterations;
-  DELETE FROM sessions; DELETE FROM login_attempts;`.replace(/\s+/g, ' ');
+  DELETE FROM sessions; DELETE FROM login_attempts;
+  DELETE FROM connector_grants; DELETE FROM connector_codes;`.replace(/\s+/g, ' ');
 const result = spawnSync(
   process.execPath,
   [wrangler, 'd1', 'execute', 'monexa-db', ...process.argv.slice(2), '--command', sql],
@@ -82,4 +83,4 @@ if (result.status !== 0) {
   console.error('Şifre kaydedilemedi.');
   process.exit(1);
 }
-console.log('Tamam. Monexa\'da Diğer > Giriş Yap ile bu şifreyi kullanın.');
+console.log('Tamam. Monexa\'yı açıp bu şifreyle giriş yapın. Claude bağlantısı da kesildi; isterseniz yeniden bağlayın.');

@@ -58,14 +58,29 @@ export async function checkPassword(request: Request, env: Env, password: unknow
   return 'ok';
 }
 
-/** Changes the password; every other device has to sign in again. False when the new one is not allowed. */
-export async function savePassword(env: Env, password: unknown, currentSession: string): Promise<boolean> {
+/** Ends every connection of Claude; it has to be let in again with the password. */
+export const disconnectClaude = (env: Env): D1PreparedStatement[] => [
+  env.DB.prepare('DELETE FROM connector_grants'),
+  env.DB.prepare('DELETE FROM connector_codes'),
+];
+
+/**
+ * Changes the password; every other device has to sign in again, and Claude too when `alsoClaude` is true. False when the
+ * new one is not allowed.
+ */
+export async function savePassword(
+  env: Env,
+  password: unknown,
+  currentSession: string,
+  alsoClaude: boolean
+): Promise<boolean> {
   if (!isAllowedPassword(password)) return false;
   const salt = randomHex(16);
   const hash = await hashPassword(password, salt, PASSWORD_ITERATIONS);
   await env.DB.batch([
     env.DB.prepare('UPDATE owner_password SET salt = ?, hash = ?, iterations = ?').bind(salt, hash, PASSWORD_ITERATIONS),
     env.DB.prepare('DELETE FROM sessions WHERE token_hash <> ?').bind(currentSession),
+    ...(alsoClaude ? disconnectClaude(env) : []),
   ]);
   return true;
 }

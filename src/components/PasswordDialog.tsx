@@ -14,6 +14,7 @@ export const PasswordDialog: React.FC<{ onClose: () => void }> = ({ onClose }) =
   const [current, setCurrent] = useState('');
   const [next, setNext] = useState('');
   const [repeated, setRepeated] = useState('');
+  const [disconnects, setDisconnects] = useState(false);
   const [error, setError] = useState<TranslationKey | null>(null);
   const [busy, setBusy] = useState(false);
   const [done, setDone] = useState(false);
@@ -24,7 +25,7 @@ export const PasswordDialog: React.FC<{ onClose: () => void }> = ({ onClose }) =
     if (normalizePassword(next) !== normalizePassword(repeated)) return setError('passwordMismatch');
     setBusy(true);
     setError(null);
-    const result = await changePassword(current, next);
+    const result = await changePassword(current, next, disconnects);
     setBusy(false);
     if (result === 'ok') setDone(true);
     else if (result === 'signed_out') expireSession();
@@ -60,22 +61,31 @@ export const PasswordDialog: React.FC<{ onClose: () => void }> = ({ onClose }) =
       </div>
       {done ? (
         <p role="status" className="text-sm">
-          {t('passwordChanged')}
+          {t(disconnects ? 'passwordChangedClaude' : 'passwordChanged')}
         </p>
       ) : (
         <form onSubmit={save} className="space-y-3">
           {field(t('passwordCurrent'), current, setCurrent, 'current-password')}
           {field(t('passwordNew').replace('{n}', String(MIN_PASSWORD_LENGTH)), next, setNext, 'new-password')}
           {field(t('passwordRepeat'), repeated, setRepeated, 'new-password')}
+          <label className="flex items-start gap-2.5 text-sm cursor-pointer">
+            <input
+              type="checkbox"
+              checked={disconnects}
+              onChange={(e) => setDisconnects(e.target.checked)}
+              className="mt-0.5 w-4 h-4 accent-expense"
+            />
+            <span>{t('passwordDisconnectClaude')}</span>
+          </label>
           {error && (
-            <p role="alert" className="text-xs text-[#ef5350]">
+            <p role="alert" className="text-xs text-expense">
               {t(error).replace('{n}', String(MIN_PASSWORD_LENGTH))}
             </p>
           )}
           <button
             type="submit"
             disabled={busy}
-            className="w-full py-2.5 rounded-xl bg-[#ef5350] text-white font-semibold text-sm cursor-pointer disabled:opacity-50"
+            className="w-full py-2.5 rounded-xl bg-expense-fill text-white font-semibold text-sm cursor-pointer disabled:opacity-50"
           >
             {t('save')}
           </button>

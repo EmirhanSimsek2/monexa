@@ -27,6 +27,8 @@ const SAMPLE: AppDataSnapshot = {
       exchangeRate: 1,
       mainAmount: 10.5,
       feeAmount: 0,
+      accountAmount: 0.3,
+      toAmount: 1000.55,
       accountId: 'cash',
       categoryId: 'food',
       note: 'lunch',
@@ -41,6 +43,7 @@ const SAMPLE: AppDataSnapshot = {
     { id: 'bm', type: 'expense', amount: 1, currency: 'TRY', categoryId: 'food', note: '', description: '', tags: ['Work'], sortOrder: 0 },
   ],
   budgets: [{ id: 'overall', categoryId: null, period: 'monthly', amount: 100 }],
+  goals: [{ id: 'trip', name: 'Trip', targetAmount: 1000, savedAmount: 250, targetDate: '2027-06-30', accountId: 'cash', sortOrder: 0 }],
   repeatRules: [
     {
       id: 'rule',
@@ -80,7 +83,7 @@ describe('readSnapshot', () => {
   it('reads every row back exactly as it was sent', () => {
     const snapshot = read();
     expect(isEmptyDiff(diffSnapshot(buildBase(null, snapshot), SAMPLE))).toBe(true);
-    expect(snapshot.transactions[0]).toMatchObject({ tags: SAMPLE.transactions[0].tags, isImportant: true });
+    expect(snapshot.transactions[0]).toMatchObject({ tags: SAMPLE.transactions[0].tags, isImportant: true, accountAmount: 0.3, toAmount: 1000.55 });
     expect(snapshot.repeatRules[0].template).toEqual(SAMPLE.repeatRules[0].template);
   });
 

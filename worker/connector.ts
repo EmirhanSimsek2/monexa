@@ -1,4 +1,7 @@
-import { TOOLS, ToolError, type ToolLevel } from './connector-tools';
+import { disconnectClaude } from './auth';
+import { ToolError } from './connector-args';
+import type { ToolLevel } from './connector-schema';
+import { TOOLS } from './connector-tools';
 import { parseObject, readText, reply, type Env } from './http';
 import { hasConnectorToken } from './oauth';
 
@@ -114,7 +117,7 @@ export async function readConnector(url: URL, env: Env): Promise<Response> {
 /** PUT `{ level }` sets what Claude may do; DELETE ends every connection. */
 export async function changeConnector(request: Request, url: URL, env: Env): Promise<Response> {
   if (request.method === 'DELETE') {
-    await env.DB.batch([env.DB.prepare('DELETE FROM connector_grants'), env.DB.prepare('DELETE FROM connector_codes')]);
+    await env.DB.batch(disconnectClaude(env));
   } else {
     const level = parseObject(await readText(request, 1000))?.level;
     if (typeof level !== 'string' || !Object.hasOwn(RANK, level)) return reply({ code: 'invalid_request' }, 400);

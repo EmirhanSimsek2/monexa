@@ -50,7 +50,7 @@ form{box-sizing:border-box;width:calc(100% - 32px);max-width:400px;padding:22px;
 h1{margin:0 0 8px;font-size:18px}p{margin:0 0 14px;color:#b4b4bb;font-size:14px}p.error{color:#ff8a80}
 input[type=password]{box-sizing:border-box;width:100%;margin-top:6px;padding:12px;border:1px solid #444;border-radius:10px;background:#121214;color:#fff;font-size:16px}
 div{display:flex;flex-direction:row-reverse;gap:8px;margin-top:16px}button{flex:1;padding:12px;border:0;border-radius:10px;background:#333;color:#fff;font:inherit;font-weight:600;cursor:pointer}
-button.ok{background:#ef5350}</style></head><body>
+button.ok{background:#d32f2f}</style></head><body>
 <form method="post" action="/oauth/authorize"><h1>${t.connectorConsentTitle}</h1><p>${t.connectorConsentInfo}</p>
 ${error ? `<p class="error" role="alert">${t[PASSWORD_ERRORS[error]]}</p>` : ''}${hidden}
 <label>${t.loginPassword}<input type="password" name="password" maxlength="200" autocomplete="current-password" autofocus></label>

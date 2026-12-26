@@ -2,16 +2,14 @@ import React, { useMemo, useRef, useState } from 'react';
 import {
   ArrowUpDown,
   ChevronLeft,
-  Pencil,
-  Plus,
   Repeat,
   ScanLine,
   Star,
-  Tag as TagIcon,
   Trash2,
   X,
 } from 'lucide-react';
 import { useFinance } from '../context/FinanceContext';
+import { fold } from '../i18n/defaultNames';
 import { useT } from '../i18n/translations';
 import { scanReceipt, type ReceiptScanResult } from '../lib/api';
 import type { Bookmark, Category, RepeatFrequency, Transaction, TransactionType } from '../types/finance';
@@ -21,22 +19,29 @@ import {
   formatMoney,
   getCurrencySymbol,
   parseWholeInRange,
+  toAmountText,
   toDateOnly,
   toDayKey,
 } from '../utils/format';
-import { advanceDateByFrequency, computeMainValues, getFeeInTxCurrency } from '../utils/accounting';
+import { advanceDateByFrequency, computeMainValues, getFeeInTxCurrency, withAccountAmounts } from '../utils/accounting';
 import { clickable } from '../utils/a11y';
+import { readAmount } from '../utils/importExport';
 import { isValidDate } from '../utils/repair';
 import { CalculatorKeypad } from './CalculatorKeypad';
-import { CategoryDialog } from './CategoryDialog';
 import { BookmarkModal } from './BookmarkModal';
 import { Dialog } from './Dialog';
+import { AccountPickerSheet } from './entry/AccountPickerSheet';
+import { CategoryPickerSheet } from './entry/CategoryPickerSheet';
+import { RepInstSheet, type RepInstMode } from './entry/RepInstSheet';
+import { TagSheet } from './entry/TagSheet';
 import { ReceiptImage } from './ReceiptImage';
 import { ReceiptScanDialog } from './ReceiptScanDialog';
 
 interface TransactionModalProps {
   initialTx?: Transaction | null;
   initialBookmark?: Bookmark | null;
+  /** Saving changes `initialBookmark` itself instead of adding an entry; fields a bookmark does not have are hidden. */
+  isEditingBookmark?: boolean;
   initialDate?: string;
   initialAccountId?: string;
   onClose: () => void;
@@ -45,6 +50,7 @@ interface TransactionModalProps {
 export const TransactionModal: React.FC<TransactionModalProps> = ({
   initialTx,
   initialBookmark,
+  isEditingBookmark = false,
   initialDate,
   initialAccountId,
   onClose,
@@ -55,6 +61,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     updateTransaction,
     deleteTransaction,
     addBookmark,
+    updateBookmark,
   } = useFinance();
   const t = useT(data.settings.language);
 
@@ -75,11 +82,11 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   });
   const [amountExpr, setAmountExpr] = useState<string>(() => {
     const amt = initialTx?.amount ?? initialBookmark?.amount ?? 0;
-    return amt > 0 ? String(amt).replace('.', ',') : '';
+    return amt > 0 ? toAmountText(amt) : '';
   });
   const [feeExpr, setFeeExpr] = useState<string>(() => {
     const fee = initialTx ? getFeeInTxCurrency(initialTx, data.settings) : 0;
-    return fee > 0 ? String(fee).replace('.', ',') : '';
+    return fee > 0 ? toAmountText(fee) : '';
   });
   const [currency, setCurrency] = useState<string>(
     initialTx?.currency ?? initialBookmark?.currency ?? data.settings.mainCurrency
@@ -104,12 +111,17 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const [photoUrl, setPhotoUrl] = useState<string | null>(initialTx?.photoUrl ?? null);
   const [receiptScan, setReceiptScan] = useState<Promise<ReceiptScanResult> | null>(null);
 
+  /** What arrives in a target account of another currency, as typed for that account; null while it is computed. */
+  const [received, setReceived] = useState<{ accountId: string; text: string } | null>(null);
+  const receivedText = received?.accountId === toAccountId ? received.text : null;
+  const receivedInputRef = useRef<HTMLInputElement | null>(null);
+
   // Active keypad / pickers
   const [activeKeypad, setActiveKeypad] = useState<'amount' | 'fee' | null>(
-    initialTx ? null : 'amount'
+    initialTx || isEditingBookmark ? null : 'amount'
   );
   const [showRepInstSheet, setShowRepInstSheet] = useState(false);
-  const [repInstMode, setRepInstMode] = useState<'none' | 'installment' | 'repeat'>('none');
+  const [repInstMode, setRepInstMode] = useState<RepInstMode>('none');
   // As typed, so "18" is not changed after the "1"
   const [installmentText, setInstallmentText] = useState('3');
   const typedMonths = parseWholeInRange(installmentText, 2, 60);
@@ -117,9 +129,6 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   const [repeatFreq, setRepeatFreq] = useState<RepeatFrequency>('monthly');
 
   const [showCategoryPicker, setShowCategoryPicker] = useState(false);
-  // In the picker, a tap opens the category for editing instead of choosing it
-  const [isEditingCategories, setIsEditingCategories] = useState(false);
-  const [categoryDialog, setCategoryDialog] = useState<{ category?: Category } | null>(null);
   const [showAccountPicker, setShowAccountPicker] = useState<'from' | 'to' | null>(null);
   const [showTagSheet, setShowTagSheet] = useState(false);
   const [newTagInput, setNewTagInput] = useState('');
@@ -137,16 +146,13 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     [data.categories, type]
   );
 
-  const subCategoriesFor = (parentId: string) =>
-    data.categories.filter((c) => c.parentId === parentId);
-
   const recentNoteSuggestions = useMemo(() => {
-    const q = note.trim().toLowerCase();
+    const q = fold(note.trim());
     const seen = new Set<string>();
     const list: string[] = [];
     for (const tx of data.transactions) {
       if (!tx.note) continue;
-      if (q && !tx.note.toLowerCase().includes(q)) continue;
+      if (q && !fold(tx.note).includes(q)) continue;
       if (!seen.has(tx.note)) {
         seen.add(tx.note);
         list.push(tx.note);
@@ -158,11 +164,6 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
   const catMap = useMemo(() => new Map(data.categories.map((c) => [c.id, c])), [data.categories]);
   const accMap = useMemo(() => new Map(data.accounts.map((a) => [a.id, a])), [data.accounts]);
-
-  const closeCategoryPicker = () => {
-    setShowCategoryPicker(false);
-    setIsEditingCategories(false);
-  };
 
   const chooseCategory = (cat: Category | undefined) => {
     setCategoryId(cat?.parentId ?? cat?.id ?? '');
@@ -186,12 +187,31 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
   };
 
   const resolvedAmount = evaluateCalculatorExpr(amountExpr) ?? 0;
-  const resolvedFee = evaluateCalculatorExpr(feeExpr) ?? 0;
+  const typedFee = feeExpr.trim() ? evaluateCalculatorExpr(feeExpr) : 0;
+  const resolvedFee = typedFee ?? 0;
   const mainValues = computeMainValues(
     { amount: resolvedAmount, currency, fee: type === 'transfer' ? resolvedFee : 0 },
     data.settings,
     initialTx
   );
+
+  const targetAccount = type === 'transfer' ? accMap.get(toAccountId) : undefined;
+  const showsReceived = Boolean(
+    !isEditingBookmark &&
+      targetAccount &&
+      targetAccount.currency !== accMap.get(accountId)?.currency &&
+      targetAccount.currency !== currency
+  );
+  const typedReceived = showsReceived && receivedText?.trim() ? readAmount(receivedText) : undefined;
+  const isReceivedWrong = typedReceived === null || (typedReceived !== undefined && typedReceived <= 0);
+  const computedReceived = showsReceived
+    ? withAccountAmounts(
+        { type, amount: resolvedAmount, currency, ...mainValues, accountId, toAccountId },
+        data,
+        initialTx
+      ).toAmount
+    : null;
+  const computedText = computedReceived ? toAmountText(computedReceived) : '';
 
   const handleSave = (keepOpen: boolean) => {
     const isoDate = `${dateStr}T12:00:00.000Z`;
@@ -208,6 +228,15 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setShowAccountPicker('to');
       return;
     }
+    if (type === 'transfer' && (typedFee === null || typedFee < 0)) {
+      setActiveKeypad('fee');
+      return;
+    }
+    if (isReceivedWrong) {
+      receivedInputRef.current?.focus();
+      return;
+    }
+    const toAmount = typedReceived ?? undefined;
 
     if (initialTx) {
       updateTransaction({
@@ -219,6 +248,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         ...mainValues,
         accountId,
         toAccountId: type === 'transfer' ? toAccountId : null,
+        toAmount,
         categoryId: type === 'transfer' ? null : categoryId || null,
         subcategoryId: type === 'transfer' ? null : subcategoryId || null,
         note: note.trim(),
@@ -240,6 +270,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         ...mainValues,
         accountId,
         toAccountId: type === 'transfer' ? toAccountId : null,
+        toAmount,
         categoryId: type === 'transfer' ? null : categoryId || null,
         subcategoryId: type === 'transfer' ? null : subcategoryId || null,
         note: note.trim(),
@@ -279,6 +310,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
     if (keepOpen) {
       setAmountExpr('');
       setFeeExpr('');
+      setReceived(null);
       setNote('');
       setDescription('');
       setRepInstMode('none');
@@ -293,7 +325,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       setActiveKeypad('amount');
       return;
     }
-    addBookmark({
+    const fields = {
       type,
       amount: resolvedAmount,
       currency,
@@ -304,14 +336,20 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       note: note.trim(),
       description: description.trim(),
       tags,
-    });
+    };
+    if (isEditingBookmark && initialBookmark) {
+      updateBookmark({ ...initialBookmark, ...fields });
+      onClose();
+      return;
+    }
+    addBookmark(fields);
     setBookmarkToast(true);
     setTimeout(() => setBookmarkToast(false), 1800);
   };
 
   const applyBookmark = (bm: Bookmark) => {
     setType(bm.type);
-    setAmountExpr(bm.amount > 0 ? String(bm.amount).replace('.', ',') : '');
+    setAmountExpr(bm.amount > 0 ? toAmountText(bm.amount) : '');
     setCurrency(bm.currency);
     if (bm.accountId) setAccountId(bm.accountId);
     if (bm.toAccountId) setToAccountId(bm.toAccountId);
@@ -337,9 +375,9 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
   const saveBtnStyle =
     type === 'income'
-      ? 'bg-[#4a90e2] text-white'
+      ? 'bg-income-fill text-white'
       : type === 'expense'
-        ? 'bg-[#ef5350] text-white'
+        ? 'bg-expense-fill text-white'
         : 'bg-zinc-200 text-zinc-900';
 
   const selectedCat = categoryId ? catMap.get(categoryId) : undefined;
@@ -349,10 +387,10 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
 
   return (
     <Dialog
-      label={titleLabel}
+      label={isEditingBookmark ? `${t('edit')} — ${t('bookmark')}` : titleLabel}
       onClose={onClose}
       overlayClassName="safe-top fixed inset-0 z-40 flex items-center justify-center bg-black/75 backdrop-blur-xs"
-      className="w-full h-full sm:h-[720px] sm:max-w-md sm:rounded-2xl app-bg border subtle-border pb-[env(safe-area-inset-bottom)] flex flex-col overflow-hidden shadow-2xl relative"
+      className="w-full h-full sm:h-[760px] max-h-full sm:max-w-md sm:rounded-2xl app-bg border subtle-border pb-[env(safe-area-inset-bottom)] flex flex-col overflow-hidden shadow-2xl relative"
     >
       {/* Top bar */}
       <div className="flex items-center justify-between px-3 py-3 surface-bg">
@@ -362,45 +400,49 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           className="flex items-center gap-0.5 text-sm text-secondary hover:text-primary cursor-pointer"
         >
           <ChevronLeft className="w-5 h-5" />
-          <span>{t('navTrans')}</span>
+          <span>{t(isEditingBookmark ? 'bookmark' : 'navTrans')}</span>
         </button>
-        <h2 className="text-base font-semibold">{titleLabel}</h2>
-        <div className="flex items-center gap-1">
-          {!initialTx && type === 'expense' && (
-            <>
-              <input ref={fileInputRef} type="file" accept="image/*" onChange={handleReceiptFile} className="hidden" />
-              <button
-                type="button"
-                aria-label={t('scanReceipt')}
-                title={t('scanReceipt')}
-                onClick={() => fileInputRef.current?.click()}
-                className="p-1.5 text-secondary hover:text-[#ef5350] cursor-pointer"
-              >
-                <ScanLine className="w-5 h-5" />
-              </button>
-            </>
-          )}
-          <button
-            type="button"
-            aria-label={t('addBookmark')}
-            onClick={handleSaveAsBookmark}
-            onContextMenu={(e) => {
-              e.preventDefault();
-              setShowBookmarks(true);
-            }}
-            className="p-1.5 text-secondary hover:text-amber-400 cursor-pointer"
-            title={t('addBookmark')}
-          >
-            <Star className="w-5 h-5" />
-          </button>
-          <button
-            type="button"
-            onClick={() => setShowBookmarks(true)}
-            className="text-xs px-2 py-1 rounded bg-tint hover:bg-tint-strong text-secondary cursor-pointer"
-          >
-            {t('bookmark')}
-          </button>
-        </div>
+        <h2 className="text-base font-semibold">{isEditingBookmark ? t('edit') : titleLabel}</h2>
+        {isEditingBookmark ? (
+          <span className="w-20" />
+        ) : (
+          <div className="flex items-center gap-1">
+            {!initialTx && type === 'expense' && (
+              <>
+                <input ref={fileInputRef} type="file" accept="image/*" onChange={handleReceiptFile} className="hidden" />
+                <button
+                  type="button"
+                  aria-label={t('scanReceipt')}
+                  title={t('scanReceipt')}
+                  onClick={() => fileInputRef.current?.click()}
+                  className="p-1.5 text-secondary hover:text-expense cursor-pointer"
+                >
+                  <ScanLine className="w-5 h-5" />
+                </button>
+              </>
+            )}
+            <button
+              type="button"
+              aria-label={t('addBookmark')}
+              onClick={handleSaveAsBookmark}
+              onContextMenu={(e) => {
+                e.preventDefault();
+                setShowBookmarks(true);
+              }}
+              className="p-1.5 text-secondary hover:text-amber-400 cursor-pointer"
+              title={t('addBookmark')}
+            >
+              <Star className="w-5 h-5" />
+            </button>
+            <button
+              type="button"
+              onClick={() => setShowBookmarks(true)}
+              className="text-xs px-2 py-1 rounded bg-tint hover:bg-tint-strong text-secondary cursor-pointer"
+            >
+              {t('bookmark')}
+            </button>
+          </div>
+        )}
       </div>
 
       {bookmarkToast && (
@@ -420,7 +462,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           }}
           className={`py-2 rounded-lg text-sm font-medium border transition cursor-pointer ${
             type === 'income'
-              ? 'border-[#4a90e2] text-[#4a90e2] bg-[#4a90e2]/10'
+              ? 'border-income text-income bg-income/10'
               : 'border-line-strong text-secondary hover:bg-tint'
           }`}
         >
@@ -435,7 +477,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           }}
           className={`py-2 rounded-lg text-sm font-medium border transition cursor-pointer ${
             type === 'expense'
-              ? 'border-[#ef5350] text-[#ef5350] bg-[#ef5350]/10'
+              ? 'border-expense text-expense bg-expense/10'
               : 'border-line-strong text-secondary hover:bg-tint'
           }`}
         >
@@ -457,56 +499,58 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
       {/* Form Body */}
       <div className="flex-1 overflow-y-auto px-4 py-3 space-y-2">
         {/* Date + Rep/Inst */}
-        <div className="flex items-center gap-3 py-2 border-b subtle-border">
-          <span className="w-20 text-xs text-muted shrink-0">{t('date')}</span>
-          <div className="flex-1 flex items-center justify-between gap-2">
-            <label className="relative flex-1 cursor-pointer">
-              <span className="text-sm text-primary">{formatInputDate(dateStr, data.settings.language)}</span>
-              <input
-                type="date"
-                value={dateStr}
-                max="9999-12-31"
-                onChange={(e) => {
-                  // Empty when the date is cleared or incomplete: keep the last valid one
-                  if (e.target.value) setDateStr(e.target.value);
-                }}
-                className="absolute inset-0 opacity-0 cursor-pointer"
-              />
-            </label>
-            {!initialTx && (
-              <button
-                type="button"
-                onClick={() => {
-                  setActiveKeypad(null);
-                  setShowRepInstSheet(true);
-                }}
-                className={`flex flex-col items-center px-2 py-0.5 rounded text-[10px] cursor-pointer ${
-                  repInstMode !== 'none'
-                    ? 'text-[#ef5350] bg-[#ef5350]/10'
-                    : 'text-muted hover:text-secondary'
-                }`}
-              >
-                <Repeat className="w-3.5 h-3.5 mb-0.5" />
-                <span>
-                  {repInstMode === 'installment'
-                    ? `${installmentMonths} ${t('months')}`
-                    : repInstMode === 'repeat'
-                      ? t('repeat')
-                      : t('repInst')}
-                </span>
-              </button>
-            )}
+        {!isEditingBookmark && (
+          <div className="flex items-center gap-3 py-2 border-b subtle-border">
+            <span className="w-20 text-xs text-muted shrink-0">{t('date')}</span>
+            <div className="flex-1 flex items-center justify-between gap-2">
+              <label className="relative flex-1 cursor-pointer">
+                <span className="text-sm text-primary">{formatInputDate(dateStr, data.settings.language)}</span>
+                <input
+                  type="date"
+                  value={dateStr}
+                  max="9999-12-31"
+                  onChange={(e) => {
+                    // Empty when the date is cleared or incomplete: keep the last valid one
+                    if (e.target.value) setDateStr(e.target.value);
+                  }}
+                  className="absolute inset-0 opacity-0 cursor-pointer"
+                />
+              </label>
+              {!initialTx && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    setActiveKeypad(null);
+                    setShowRepInstSheet(true);
+                  }}
+                  className={`flex flex-col items-center px-2 py-0.5 rounded text-[10px] cursor-pointer ${
+                    repInstMode !== 'none'
+                      ? 'text-expense bg-expense/10'
+                      : 'text-muted hover:text-secondary'
+                  }`}
+                >
+                  <Repeat className="w-3.5 h-3.5 mb-0.5" />
+                  <span>
+                    {repInstMode === 'installment'
+                      ? `${installmentMonths} ${t('months')}`
+                      : repInstMode === 'repeat'
+                        ? t('repeat')
+                        : t('repInst')}
+                  </span>
+                </button>
+              )}
+            </div>
           </div>
-        </div>
+        )}
 
         {/* Amount */}
         <div
           className={`flex items-center gap-2 border-b ${
             activeKeypad === 'amount'
               ? type === 'income'
-                ? 'border-[#4a90e2]'
+                ? 'border-income'
                 : type === 'expense'
-                  ? 'border-[#ef5350]'
+                  ? 'border-expense'
                   : 'border-transfer'
               : 'subtle-border'
           }`}
@@ -527,7 +571,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
               )}
             </span>
           </div>
-          {type === 'transfer' && (
+          {type === 'transfer' && !isEditingBookmark && (
             <button
               type="button"
               onClick={() => setActiveKeypad('fee')}
@@ -619,6 +663,26 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           </div>
         )}
 
+        {showsReceived && targetAccount && (
+          <label className="flex items-center gap-3 py-2 border-b subtle-border">
+            <span className="w-20 text-xs text-muted shrink-0">{t('receivedAmount')}</span>
+            <input
+              ref={receivedInputRef}
+              type="text"
+              inputMode="decimal"
+              aria-invalid={isReceivedWrong}
+              value={receivedText ?? computedText}
+              placeholder={computedText}
+              onFocus={() => setActiveKeypad(null)}
+              onChange={(e) => setReceived({ accountId: toAccountId, text: e.target.value })}
+              className={`flex-1 min-w-0 bg-transparent text-sm text-primary outline-none ${
+                isReceivedWrong ? 'ring-1 ring-expense rounded' : ''
+              }`}
+            />
+            <span className="text-xs text-muted">{targetAccount.currency}</span>
+          </label>
+        )}
+
         {/* Note with ! Flag */}
         <div className="flex items-center gap-3 py-2 border-b subtle-border">
           <span className="w-20 text-xs text-muted shrink-0">{t('note')}</span>
@@ -630,20 +694,22 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             placeholder={t('note')}
             className="flex-1 bg-transparent text-sm text-primary outline-none placeholder:text-muted"
           />
-          <button
-            type="button"
-            aria-label={t('important')}
-            aria-pressed={isImportant}
-            onClick={() => setIsImportant((v) => !v)}
-            className={`w-6 h-6 rounded border flex items-center justify-center text-xs font-bold cursor-pointer transition ${
-              isImportant
-                ? 'border-[#ef5350] bg-[#ef5350]/20 text-[#ef5350]'
-                : 'border-line-strong text-muted hover:text-secondary'
-            }`}
-            title={t('important')}
-          >
-            !
-          </button>
+          {!isEditingBookmark && (
+            <button
+              type="button"
+              aria-label={t('important')}
+              aria-pressed={isImportant}
+              onClick={() => setIsImportant((v) => !v)}
+              className={`w-6 h-6 rounded border flex items-center justify-center text-xs font-bold cursor-pointer transition ${
+                isImportant
+                  ? 'border-expense bg-expense/20 text-expense'
+                  : 'border-line-strong text-muted hover:text-secondary'
+              }`}
+              title={t('important')}
+            >
+              !
+            </button>
+          )}
         </div>
 
         {/* Note quick autocomplete chips */}
@@ -680,7 +746,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                 key={tg}
                 {...clickable(() => setTags(tags.filter((x) => x !== tg)))}
                 aria-label={`${t('delete')}: ${tg}`}
-                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-[#4a90e2]/20 text-[#4a90e2] text-xs cursor-pointer"
+                className="inline-flex items-center gap-1 px-2.5 py-1 rounded-full bg-income/20 text-income text-xs cursor-pointer"
               >
                 #{tg} <X className="w-3 h-3" />
               </span>
@@ -712,42 +778,46 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
             </div>
           )}
 
-          {/* Save & Continue buttons */}
-          <div className="flex items-center gap-2 pt-2">
-            <button
-              type="button"
-              onClick={() => handleSave(false)}
-              className={`flex-1 py-3 rounded-xl font-semibold text-sm shadow-sm active:scale-[0.99] transition cursor-pointer ${saveBtnStyle}`}
-            >
-              {t('save')}
-            </button>
-            {!initialTx && (
-              <button
-                type="button"
-                onClick={() => handleSave(true)}
-                className="px-4 py-3 rounded-xl border border-line-strong text-sm font-medium text-primary hover:bg-tint cursor-pointer"
-              >
-                {t('continue')}
-              </button>
-            )}
-            {initialTx && (
-              <button
-                type="button"
-                aria-label={t('delete')}
-                onClick={() => setConfirmDelete(true)}
-                className="px-4 py-3 rounded-xl border border-[#ef5350]/40 text-[#ef5350] hover:bg-[#ef5350]/10 cursor-pointer"
-              >
-                <Trash2 className="w-4 h-4" />
-              </button>
-            )}
-          </div>
-
           {currency !== data.settings.mainCurrency && resolvedAmount > 0 && (
             <div className="text-xs text-muted text-center">
               ≈ {formatMoney(mainValues.mainAmount, data.settings.mainCurrency, data.settings.subCurrencies)}
             </div>
           )}
         </div>
+      </div>
+
+      {/* Save & Continue stay in view above the keypad; only the fields scroll. On a low screen the amount needs the room. */}
+      <div
+        className={`shrink-0 flex items-center gap-2 px-4 py-2 border-t subtle-border ${
+          activeKeypad ? '[@media(max-height:620px)]:hidden' : ''
+        }`}
+      >
+        <button
+          type="button"
+          onClick={() => (isEditingBookmark ? handleSaveAsBookmark() : handleSave(false))}
+          className={`flex-1 py-2.5 rounded-xl font-semibold text-sm shadow-sm active:scale-[0.99] transition cursor-pointer ${saveBtnStyle}`}
+        >
+          {t('save')}
+        </button>
+        {!initialTx && !isEditingBookmark && (
+          <button
+            type="button"
+            onClick={() => handleSave(true)}
+            className="px-4 py-2.5 rounded-xl border border-line-strong text-sm font-medium text-primary hover:bg-tint cursor-pointer"
+          >
+            {t('continue')}
+          </button>
+        )}
+        {initialTx && (
+          <button
+            type="button"
+            aria-label={t('delete')}
+            onClick={() => setConfirmDelete(true)}
+            className="px-4 py-2.5 rounded-xl border border-expense/40 text-expense hover:bg-expense/10 cursor-pointer"
+          >
+            <Trash2 className="w-4 h-4" />
+          </button>
+        )}
       </div>
 
       {receiptScan && (
@@ -774,7 +844,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
           }
           onCycleCurrency={cycleCurrency}
           onConfirm={(val) => {
-            const str = val > 0 ? String(val).replace('.', ',') : '';
+            const str = val > 0 ? toAmountText(val) : '';
             if (activeKeypad === 'fee') setFeeExpr(str);
             else setAmountExpr(str);
             setActiveKeypad(null);
@@ -783,356 +853,48 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
         />
       )}
 
-      {/* Rep / Inst Sheet */}
       {showRepInstSheet && (
-        <Dialog
-          label={t('repInst')}
+        <RepInstSheet
+          amount={resolvedAmount}
+          currency={currency}
+          installmentText={installmentText}
+          typedMonths={typedMonths}
+          installmentMonths={installmentMonths}
+          repeatFreq={repeatFreq}
+          onInstallmentText={setInstallmentText}
+          onRepeatFreq={setRepeatFreq}
+          onChoose={setRepInstMode}
           onClose={() => setShowRepInstSheet(false)}
-          overlayClassName="absolute inset-0 z-50 bg-black/60 flex items-end"
-          className="w-full surface-bg rounded-t-2xl p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] space-y-3 border-t subtle-border"
-        >
-          <div className="text-sm font-semibold text-center pb-1 border-b subtle-border">
-            {t('repInst')}
-          </div>
-
-          <div className="space-y-2">
-            <div className="p-3 rounded-xl elevated-bg border subtle-border space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-medium">{t('installment')}</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRepInstMode('installment');
-                    setShowRepInstSheet(false);
-                  }}
-                  className="text-xs px-3 py-1 rounded-lg bg-[#ef5350] text-white cursor-pointer"
-                >
-                  {t('ok')}
-                </button>
-              </div>
-              <div className="flex items-center gap-2 flex-wrap">
-                {[2, 3, 4, 6, 9, 12].map((m) => (
-                  <button
-                    key={m}
-                    type="button"
-                    onClick={() => setInstallmentText(String(m))}
-                    className={`px-3 py-1 rounded-lg text-xs border cursor-pointer ${
-                      typedMonths === m
-                        ? 'border-[#ef5350] text-[#ef5350] bg-[#ef5350]/10'
-                        : 'border-line-strong text-secondary'
-                    }`}
-                  >
-                    {m} {t('months')}
-                  </button>
-                ))}
-                <input
-                  type="number"
-                  min={2}
-                  max={60}
-                  aria-label={t('installmentCount')}
-                  value={installmentText}
-                  onChange={(e) => setInstallmentText(e.target.value)}
-                  onBlur={() => setInstallmentText(String(installmentMonths))}
-                  className="w-16 px-2 py-1 rounded-lg input-bg text-xs text-center outline-none"
-                />
-              </div>
-              {resolvedAmount > 0 && typedMonths !== null && (
-                <div className="text-xs text-muted">
-                  ≈ {formatMoney(resolvedAmount / typedMonths, currency, data.settings.subCurrencies)} / {t('perMonth')}
-                </div>
-              )}
-            </div>
-
-            <div className="p-3 rounded-xl elevated-bg border subtle-border space-y-2">
-              <div className="flex items-center justify-between">
-                <span className="text-sm font-medium">{t('repeat')}</span>
-                <button
-                  type="button"
-                  onClick={() => {
-                    setRepInstMode('repeat');
-                    setShowRepInstSheet(false);
-                  }}
-                  className="text-xs px-3 py-1 rounded-lg bg-[#4a90e2] text-white cursor-pointer"
-                >
-                  {t('ok')}
-                </button>
-              </div>
-              <div className="flex items-center gap-1.5 flex-wrap">
-                {(
-                  [
-                    ['daily', t('freqDaily')],
-                    ['weekly', t('freqWeekly')],
-                    ['biweekly', t('freqBiweekly')],
-                    ['monthly', t('freqMonthly')],
-                    ['yearly', t('freqYearly')],
-                  ] as const
-                ).map(([freq, lbl]) => (
-                  <button
-                    key={freq}
-                    type="button"
-                    onClick={() => setRepeatFreq(freq)}
-                    className={`px-2.5 py-1 rounded-lg text-xs border cursor-pointer ${
-                      repeatFreq === freq
-                        ? 'border-[#4a90e2] text-[#4a90e2] bg-[#4a90e2]/10'
-                        : 'border-line-strong text-secondary'
-                    }`}
-                  >
-                    {lbl}
-                  </button>
-                ))}
-              </div>
-            </div>
-          </div>
-
-          <div className="grid grid-cols-2 gap-2 pt-1">
-            <button
-              type="button"
-              onClick={() => {
-                setRepInstMode('none');
-                setShowRepInstSheet(false);
-              }}
-              className="py-2.5 rounded-xl elevated-bg text-sm text-secondary cursor-pointer"
-            >
-              {t('none')}
-            </button>
-            <button
-              type="button"
-              onClick={() => setShowRepInstSheet(false)}
-              className="py-2.5 rounded-xl elevated-bg text-sm font-medium cursor-pointer"
-            >
-              {t('cancel')}
-            </button>
-          </div>
-        </Dialog>
-      )}
-
-      {/* Category Picker Sheet */}
-      {showCategoryPicker && (
-        <Dialog
-          label={t('category')}
-          onClose={closeCategoryPicker}
-          overlayClassName="absolute inset-0 z-50 bg-black/60 flex items-end"
-          className="w-full max-h-[75%] surface-bg rounded-t-2xl pb-[env(safe-area-inset-bottom)] flex flex-col border-t subtle-border"
-        >
-          <div className="flex items-center justify-between px-4 py-3 border-b subtle-border">
-            <span className="text-sm font-semibold">{t('category')}</span>
-            <div className="flex items-center gap-3">
-              <button
-                type="button"
-                onClick={() => setIsEditingCategories(!isEditingCategories)}
-                className="px-2 py-1 text-sm text-[#4a90e2] cursor-pointer"
-              >
-                {t(isEditingCategories ? 'done' : 'edit')}
-              </button>
-              <button
-                type="button"
-                aria-label={t('close')}
-                onClick={closeCategoryPicker}
-                className="p-1 text-secondary cursor-pointer"
-              >
-                <X className="w-5 h-5" />
-              </button>
-            </div>
-          </div>
-          <div className="overflow-y-auto p-3 grid grid-cols-3 gap-2">
-            {topCategories.map((cat) => {
-              const subs = subCategoriesFor(cat.id);
-              const isSel = categoryId === cat.id;
-              return (
-                <div key={cat.id} className="col-span-1 space-y-1">
-                  <button
-                    type="button"
-                    aria-label={isEditingCategories ? `${t('edit')}: ${cat.name}` : undefined}
-                    onClick={() => {
-                      if (isEditingCategories) {
-                        setCategoryDialog({ category: cat });
-                        return;
-                      }
-                      chooseCategory(cat);
-                      if (subs.length === 0) closeCategoryPicker();
-                    }}
-                    className={`relative w-full p-2.5 rounded-xl border text-center flex flex-col items-center gap-1 cursor-pointer transition ${
-                      isSel && !isEditingCategories
-                        ? 'border-[#ef5350] bg-[#ef5350]/10'
-                        : 'border-line-strong elevated-bg hover:bg-tint'
-                    }`}
-                  >
-                    {isEditingCategories && <Pencil className="absolute top-2 right-2 w-3.5 h-3.5 text-muted" />}
-                    <span className="text-xl">{cat.icon}</span>
-                    <span className="text-xs font-medium truncate w-full">{cat.name}</span>
-                  </button>
-                  {(isSel || isEditingCategories) && subs.length > 0 && (
-                    <div className="flex flex-wrap gap-1 pt-1">
-                      {subs.map((sub) => (
-                        <button
-                          key={sub.id}
-                          type="button"
-                          aria-label={isEditingCategories ? `${t('edit')}: ${sub.name}` : undefined}
-                          onClick={() => {
-                            if (isEditingCategories) {
-                              setCategoryDialog({ category: sub });
-                              return;
-                            }
-                            setSubcategoryId(sub.id);
-                            closeCategoryPicker();
-                          }}
-                          className="px-2 py-1 rounded bg-tint-strong text-[11px] text-primary flex items-center gap-1 cursor-pointer"
-                        >
-                          {sub.name}
-                          {isEditingCategories && <Pencil className="w-3 h-3 text-muted" />}
-                        </button>
-                      ))}
-                    </div>
-                  )}
-                </div>
-              );
-            })}
-            <button
-              type="button"
-              onClick={() => setCategoryDialog({})}
-              className="self-start w-full p-2.5 rounded-xl border border-dashed border-line-strong text-secondary text-center flex flex-col items-center gap-1 cursor-pointer transition hover:bg-tint"
-            >
-              <span className="h-7 flex items-center">
-                <Plus className="w-5 h-5" />
-              </span>
-              <span className="text-xs font-medium truncate w-full">{t('newCategory')}</span>
-            </button>
-          </div>
-        </Dialog>
-      )}
-
-      {/* New category or the edited one, above the picker */}
-      {categoryDialog && type !== 'transfer' && (
-        <CategoryDialog
-          type={type}
-          category={categoryDialog.category}
-          onClose={() => setCategoryDialog(null)}
-          onSaved={(cat) => {
-            if (categoryDialog.category) return;
-            chooseCategory(cat);
-            closeCategoryPicker();
-          }}
-          onDeleted={handleCategoryDeleted}
         />
       )}
 
-      {/* Account Picker Sheet */}
-      {showAccountPicker && (
-        <Dialog
-          label={showAccountPicker === 'to' ? t('to') : t('account')}
-          onClose={() => setShowAccountPicker(null)}
-          overlayClassName="absolute inset-0 z-50 bg-black/60 flex items-end"
-          className="w-full max-h-[75%] surface-bg rounded-t-2xl pb-[env(safe-area-inset-bottom)] flex flex-col border-t subtle-border"
-        >
-          <div className="flex items-center justify-between px-4 py-3 border-b subtle-border">
-            <span className="text-sm font-semibold">
-              {showAccountPicker === 'to' ? t('to') : t('account')}
-            </span>
-            <button
-              type="button"
-              aria-label={t('close')}
-              onClick={() => setShowAccountPicker(null)}
-              className="p-1 text-secondary cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-          <div className="overflow-y-auto divide-y divide-line">
-            {data.accountGroups.map((grp) => {
-              const accs = data.accounts.filter((a) => a.groupId === grp.id);
-              if (accs.length === 0) return null;
-              return (
-                <div key={grp.id}>
-                  <div className="px-4 py-1.5 text-xs font-medium text-muted bg-strip">
-                    {grp.name}
-                  </div>
-                  {accs.map((acc) => (
-                    <button
-                      key={acc.id}
-                      type="button"
-                      onClick={() => {
-                        if (showAccountPicker === 'to') setToAccountId(acc.id);
-                        else setAccountId(acc.id);
-                        setShowAccountPicker(null);
-                      }}
-                      className="w-full text-left px-4 py-3 text-sm hover:bg-tint flex items-center justify-between cursor-pointer"
-                    >
-                      <span>{acc.name}</span>
-                      <span className="text-xs text-muted">{acc.currency}</span>
-                    </button>
-                  ))}
-                </div>
-              );
-            })}
-          </div>
-        </Dialog>
+      {showCategoryPicker && type !== 'transfer' && (
+        <CategoryPickerSheet
+          type={type}
+          categories={topCategories}
+          categoryId={categoryId}
+          onChoose={chooseCategory}
+          onDeleted={handleCategoryDeleted}
+          onClose={() => setShowCategoryPicker(false)}
+        />
       )}
 
-      {/* Tag Sheet */}
+      {showAccountPicker && (
+        <AccountPickerSheet
+          label={showAccountPicker === 'to' ? t('to') : t('account')}
+          onChoose={showAccountPicker === 'to' ? setToAccountId : setAccountId}
+          onClose={() => setShowAccountPicker(null)}
+        />
+      )}
+
       {showTagSheet && (
-        <Dialog
-          label={t('tags')}
+        <TagSheet
+          tags={tags}
+          onChange={setTags}
+          draft={newTagInput}
+          onDraftChange={setNewTagInput}
           onClose={() => setShowTagSheet(false)}
-          overlayClassName="absolute inset-0 z-50 bg-black/60 flex items-end"
-          className="w-full surface-bg rounded-t-2xl p-4 pb-[calc(1rem+env(safe-area-inset-bottom))] space-y-3 border-t subtle-border"
-        >
-          <div className="flex items-center justify-between">
-            <span className="text-sm font-semibold flex items-center gap-1.5">
-              <TagIcon className="w-4 h-4" /> {t('tags')}
-            </span>
-            <button
-              type="button"
-              aria-label={t('close')}
-              onClick={() => setShowTagSheet(false)}
-              className="p-1 text-secondary cursor-pointer"
-            >
-              <X className="w-5 h-5" />
-            </button>
-          </div>
-          <div className="flex gap-2">
-            <input
-              type="text"
-              value={newTagInput}
-              onChange={(e) => setNewTagInput(e.target.value)}
-              placeholder={t('newTag')}
-              className="flex-1 px-3 py-2 rounded-xl input-bg text-sm outline-none"
-            />
-            <button
-              type="button"
-              onClick={() => {
-                const clean = newTagInput.trim();
-                if (clean && !tags.includes(clean)) setTags([...tags, clean]);
-                setNewTagInput('');
-              }}
-              className="px-4 py-2 rounded-xl bg-[#4a90e2] text-white text-sm font-medium cursor-pointer"
-            >
-              {t('add')}
-            </button>
-          </div>
-          <div className="flex flex-wrap gap-2">
-            {data.tags.map((tg) => {
-              const active = tags.includes(tg.name);
-              return (
-                <button
-                  key={tg.id}
-                  type="button"
-                  onClick={() =>
-                    setTags(
-                      active ? tags.filter((x) => x !== tg.name) : [...tags, tg.name]
-                    )
-                  }
-                  className={`px-3 py-1.5 rounded-full text-xs border cursor-pointer ${
-                    active
-                      ? 'border-[#4a90e2] bg-[#4a90e2]/20 text-[#4a90e2]'
-                      : 'border-line-strong text-secondary'
-                  }`}
-                >
-                  #{tg.name}
-                </button>
-              );
-            })}
-          </div>
-        </Dialog>
+        />
       )}
 
       {/* Delete confirmation */}
@@ -1151,7 +913,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                 deleteTransaction(initialTx.id, false);
                 onClose();
               }}
-              className="py-2.5 rounded-xl bg-[#ef5350] text-white text-sm font-medium cursor-pointer"
+              className="py-2.5 rounded-xl bg-expense-fill text-white text-sm font-medium cursor-pointer"
             >
               {t('delete')}
             </button>
@@ -1162,7 +924,7 @@ export const TransactionModal: React.FC<TransactionModalProps> = ({
                   deleteTransaction(initialTx.id, true);
                   onClose();
                 }}
-                className="py-2.5 rounded-xl bg-[#ef5350]/20 text-[#ef5350] text-sm font-medium cursor-pointer"
+                className="py-2.5 rounded-xl bg-expense/20 text-expense text-sm font-medium cursor-pointer"
               >
                 {t('delete')} ({t('all')} {t('installment')})
               </button>

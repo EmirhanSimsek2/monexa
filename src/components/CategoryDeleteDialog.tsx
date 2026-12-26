@@ -76,7 +76,7 @@ export const CategoryDeleteDialog: React.FC<CategoryDeleteDialogProps> = ({ cate
             onDeleted?.(targetId || null);
             onClose();
           }}
-          className="flex-1 py-2.5 rounded-xl bg-[#ef5350] text-white text-sm font-semibold cursor-pointer"
+          className="flex-1 py-2.5 rounded-xl bg-expense-fill text-white text-sm font-semibold cursor-pointer"
         >
           {t('delete')}
         </button>

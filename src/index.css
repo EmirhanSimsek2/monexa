@@ -3,6 +3,11 @@
 /* The theme is the class on <html>, not the system setting */
 @custom-variant light (&:where(html.light *));
 
+@theme {
+  /* The sidebar replaces the bottom bar from here on; an iPad mini held upright is 744px. Same as in `useIsDesktop.ts`. */
+  --breakpoint-md: 46rem;
+}
+
 /* Theme colours as utilities: bg-tint, border-line, divide-line ... */
 @theme inline {
   --color-line: var(--border-subtle);
@@ -12,6 +17,10 @@
   --color-tint: var(--tint);
   --color-tint-strong: var(--tint-strong);
   --color-transfer: var(--accent-transfer);
+  --color-expense: var(--accent-expense);
+  --color-income: var(--accent-income);
+  --color-expense-fill: var(--fill-expense);
+  --color-income-fill: var(--fill-income);
   --color-ink: var(--text-primary);
   --color-ink-muted: var(--text-muted);
 }
@@ -33,6 +42,9 @@
   --accent-expense: #ef5350;
   --accent-income: #4a90e2;
   --accent-transfer: #e4e4e7;
+  /* Below white text, in both themes: at least 4.5:1 */
+  --fill-expense: #d32f2f;
+  --fill-income: #1976d2;
 }
 
 html.light {
@@ -49,8 +61,8 @@ html.light {
   --text-primary: #18181b;
   --text-secondary: #52525b;
   --text-muted: #5f5f68; /* at least 4.5:1 on every surface */
-  --accent-expense: #e53935;
-  --accent-income: #1e88e5;
+  --accent-expense: #c62828; /* text too: at least 4.5:1 on every plain surface */
+  --accent-income: #1565c0;
   --accent-transfer: #27272a;
 }
 

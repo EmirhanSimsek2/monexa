@@ -52,7 +52,7 @@ export const SignOutDialog: React.FC<{ onClose: () => void }> = ({ onClose }) =>
           </ul>
         </div>
       )}
-      <div role="alert" className="text-xs text-[#ef5350]">
+      <div role="alert" className="text-xs text-expense">
         {unsent > 0 && <p>{t('signOutUnsent').replace('{n}', String(unsent))}</p>}
         {failed && <p>{t('authFailed')}</p>}
       </div>
@@ -74,7 +74,7 @@ export const SignOutDialog: React.FC<{ onClose: () => void }> = ({ onClose }) =>
           type="button"
           disabled={busy}
           onClick={() => run(() => signOutAndRemove(unsent > 0))}
-          className="py-2.5 rounded-xl bg-[#ef5350] text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
+          className="py-2.5 rounded-xl bg-expense-fill text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
         >
           {t(unsent > 0 ? 'signOutRemoveAnyway' : 'signOutRemove')}
         </button>

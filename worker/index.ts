@@ -3,6 +3,7 @@ import { answerMcp, changeConnector, readConnector } from './connector';
 import { digest, randomHex } from './crypto';
 import { parseObject, readText, reply, type Env } from './http';
 import { answerOAuth } from './oauth';
+import { readRates } from './rates';
 import { readReceipt } from './receipt';
 import { readState, writeState } from './state';
 
@@ -54,12 +55,12 @@ async function login(request: Request, url: URL, env: Env): Promise<Response> {
   return reply({ ok: true }, 200, { 'Set-Cookie': sessionCookie(url, token, SESSION_DAYS * 86_400) });
 }
 
-/** `{ current, next }`. It needs the old password too, so an unlocked device is not enough to take the account over. */
+/** `{ current, next, disconnectClaude? }`. It needs the old password too, so an unlocked device is not enough to take the account over. */
 async function changePassword(request: Request, url: URL, env: Env): Promise<Response> {
-  const { current, next } = parseObject(await readText(request, 4000)) ?? {};
+  const { current, next, disconnectClaude } = parseObject(await readText(request, 4000)) ?? {};
   const check = await checkPassword(request, env, current);
   if (check !== 'ok') return refusePassword(check, 403);
-  const isSaved = await savePassword(env, next, await digest(readToken(request, url) ?? ''));
+  const isSaved = await savePassword(env, next, await digest(readToken(request, url) ?? ''), disconnectClaude === true);
   return isSaved ? reply({ ok: true }) : reply({ code: 'invalid_request' }, 400);
 }
 
@@ -93,6 +94,7 @@ async function handle(request: Request, env: Env): Promise<Response> {
   if (route === 'PUT /api/password') return changePassword(request, url, env);
   if (route === 'GET /api/state') return readState(env);
   if (route === 'PUT /api/state') return writeState(request, env);
+  if (route === 'GET /api/rates') return readRates();
   if (route === 'POST /api/receipt') return readReceipt(request, env);
   if (route === 'GET /api/connector') return readConnector(url, env);
   if (route === 'PUT /api/connector' || route === 'DELETE /api/connector') return changeConnector(request, url, env);

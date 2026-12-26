@@ -1,13 +1,17 @@
 import React, { useMemo, useState } from 'react';
-import { ChevronLeft, CreditCard, Pencil, Plus, Trash2, X } from 'lucide-react';
+import { ChevronLeft, CreditCard, Pencil, Plus, Scale, Trash2, X } from 'lucide-react';
 import { useFinance } from '../context/FinanceContext';
 import { useT } from '../i18n/translations';
 import type { Account, Transaction } from '../types/finance';
-import { usesAccount } from '../utils/accounting';
+import { getSourceValue, getTargetValue, usesAccount } from '../utils/accounting';
+import { getBalanceOn } from '../utils/balances';
 import { clickable } from '../utils/a11y';
-import { formatMoney, round2, toDayKey, uid } from '../utils/format';
+import { formatMoney, round2, toDateOnly, toDayKey, uid } from '../utils/format';
 import { toDayOfMonth } from '../utils/repair';
+import { readAmount } from '../utils/importExport';
 import { Dialog } from './Dialog';
+import { EqualizeDialog } from './EqualizeDialog';
+import { PayCardDialog } from './PayCardDialog';
 import { TransactionModal } from './TransactionModal';
 
 export const AccountsTab: React.FC = () => {
@@ -20,6 +24,7 @@ export const AccountsTab: React.FC = () => {
   const [creatingAccount, setCreatingAccount] = useState(false);
   const [creatingTxForAccount, setCreatingTxForAccount] = useState<string | null>(null);
   const [editingTx, setEditingTx] = useState<Transaction | null>(null);
+  const [openDialog, setOpenDialog] = useState<'equalize' | 'pay' | null>(null);
 
   // Account form state
   const [formName, setFormName] = useState('');
@@ -29,7 +34,10 @@ export const AccountsTab: React.FC = () => {
   const [formInclude, setFormInclude] = useState(true);
   const [formSettlementDay, setFormSettlementDay] = useState('25');
   const [formPaymentDay, setFormPaymentDay] = useState('5');
+  const [formNote, setFormNote] = useState('');
   const [formLinkedAccountId, setFormLinkedAccountId] = useState('');
+
+  const balanceText = (acc: Account) => String(round2(acc.initialBalance)).replace('.', ',');
 
   const openAccountForm = (acc?: Account) => {
     if (acc) {
@@ -37,11 +45,12 @@ export const AccountsTab: React.FC = () => {
       setFormName(acc.name);
       setFormGroupId(acc.groupId);
       setFormCurrency(acc.currency);
-      setFormInitial(String(acc.initialBalance));
+      setFormInitial(balanceText(acc));
       setFormInclude(acc.includeInTotals);
       setFormSettlementDay(String(acc.settlementDay ?? 25));
       setFormPaymentDay(String(acc.paymentDay ?? 5));
       setFormLinkedAccountId(acc.linkedAccountId ?? '');
+      setFormNote(acc.note ?? '');
     } else {
       setEditingAccount(null);
       setCreatingAccount(true);
@@ -53,6 +62,7 @@ export const AccountsTab: React.FC = () => {
       setFormSettlementDay('25');
       setFormPaymentDay('5');
       setFormLinkedAccountId('');
+      setFormNote('');
     }
   };
 
@@ -63,18 +73,29 @@ export const AccountsTab: React.FC = () => {
     setEditingAccount(null);
   };
 
+  /** null: not a number, so it is not saved as 0. A balance nobody edited keeps every decimal it was saved with. */
+  const formBalance =
+    editingAccount && formInitial === balanceText(editingAccount)
+      ? editingAccount.initialBalance
+      : formInitial.trim()
+        ? readAmount(formInitial)
+        : 0;
+  const canSaveForm = Boolean(formName.trim()) && formBalance !== null;
+
   const saveAccountForm = () => {
-    if (!formName.trim()) return;
+    if (!canSaveForm) return;
     const acc: Account = {
+      ...editingAccount,
       id: editingAccount?.id ?? uid(),
       groupId: formGroupId,
       name: formName.trim(),
       currency: formCurrency,
-      initialBalance: Number.parseFloat(formInitial) || 0,
+      initialBalance: formBalance ?? 0,
       includeInTotals: formInclude,
       settlementDay: selectedGroupType === 'card' ? toDayOfMonth(formSettlementDay) ?? 25 : null,
       paymentDay: selectedGroupType === 'card' ? toDayOfMonth(formPaymentDay) ?? 5 : null,
       linkedAccountId: selectedGroupType === 'card' ? formLinkedAccountId || null : null,
+      note: formNote.trim(),
       sortOrder: editingAccount?.sortOrder ?? data.accounts.length,
     };
     upsertAccount(acc);
@@ -101,7 +122,6 @@ export const AccountsTab: React.FC = () => {
     <Dialog
       label={`${editingAccount ? t('edit') : t('add')} — ${t('account')}`}
       onClose={closeAccountForm}
-      closeOnOverlay
       overlayClassName="fixed inset-0 z-50 bg-black/70 flex items-center justify-center p-4"
       className="w-full max-w-sm surface-bg rounded-2xl p-4 space-y-3 border subtle-border max-h-[85vh] overflow-y-auto"
     >
@@ -120,8 +140,8 @@ export const AccountsTab: React.FC = () => {
       </div>
 
       <div className="space-y-2.5 text-sm">
-        <div>
-          <label className="text-xs text-muted">{t('accountGroup')}</label>
+        <label className="block">
+          <span className="text-xs text-muted">{t('accountGroup')}</span>
           <select
             value={formGroupId}
             onChange={(e) => setFormGroupId(e.target.value)}
@@ -133,10 +153,10 @@ export const AccountsTab: React.FC = () => {
               </option>
             ))}
           </select>
-        </div>
+        </label>
 
-        <div>
-          <label className="text-xs text-muted">{t('account')}</label>
+        <label className="block">
+          <span className="text-xs text-muted">{t('account')}</span>
           <input
             type="text"
             value={formName}
@@ -144,21 +164,20 @@ export const AccountsTab: React.FC = () => {
             placeholder="Ziraat, Shop&Fly..."
             className="w-full mt-1 px-3 py-2 rounded-xl input-bg outline-none"
           />
-        </div>
+        </label>
 
         <div className="grid grid-cols-2 gap-2">
-          <div>
-            <label className="text-xs text-muted">{t('initialBalance')}</label>
+          <label className="block">
+            <span className="text-xs text-muted">{t('initialBalance')}</span>
             <input
-              type="number"
-              step="0.01"
+              type="text" // the numeric keyboard of a phone has no minus
               value={formInitial}
               onChange={(e) => setFormInitial(e.target.value)}
               className="w-full mt-1 px-3 py-2 rounded-xl input-bg outline-none"
             />
-          </div>
-          <div>
-            <label className="text-xs text-muted">{t('currency')}</label>
+          </label>
+          <label className="block">
+            <span className="text-xs text-muted">{t('currency')}</span>
             <select
               value={formCurrency}
               onChange={(e) => setFormCurrency(e.target.value)}
@@ -171,14 +190,14 @@ export const AccountsTab: React.FC = () => {
                 </option>
               ))}
             </select>
-          </div>
+          </label>
         </div>
 
         {selectedGroupType === 'card' && (
           <div className="p-3 rounded-xl elevated-bg border subtle-border space-y-2">
             <div className="grid grid-cols-2 gap-2">
-              <div>
-                <label className="text-xs text-muted">{t('settlementDay')}</label>
+              <label className="block">
+                <span className="text-xs text-muted">{t('settlementDay')}</span>
                 <input
                   type="number"
                   min={1}
@@ -187,9 +206,9 @@ export const AccountsTab: React.FC = () => {
                   onChange={(e) => setFormSettlementDay(e.target.value)}
                   className="w-full mt-1 px-2.5 py-1.5 rounded-lg input-bg outline-none"
                 />
-              </div>
-              <div>
-                <label className="text-xs text-muted">{t('paymentDay')}</label>
+              </label>
+              <label className="block">
+                <span className="text-xs text-muted">{t('paymentDay')}</span>
                 <input
                   type="number"
                   min={1}
@@ -198,10 +217,10 @@ export const AccountsTab: React.FC = () => {
                   onChange={(e) => setFormPaymentDay(e.target.value)}
                   className="w-full mt-1 px-2.5 py-1.5 rounded-lg input-bg outline-none"
                 />
-              </div>
+              </label>
             </div>
-            <div>
-              <label className="text-xs text-muted">{t('linkedAccount')}</label>
+            <label className="block">
+              <span className="text-xs text-muted">{t('linkedAccount')}</span>
               <select
                 value={formLinkedAccountId}
                 onChange={(e) => setFormLinkedAccountId(e.target.value)}
@@ -216,9 +235,19 @@ export const AccountsTab: React.FC = () => {
                     </option>
                   ))}
               </select>
-            </div>
+            </label>
           </div>
         )}
+
+        <label className="block">
+          <span className="text-xs text-muted">{t('note')}</span>
+          <input
+            type="text"
+            value={formNote}
+            onChange={(e) => setFormNote(e.target.value)}
+            className="w-full mt-1 px-3 py-2 rounded-xl input-bg outline-none"
+          />
+        </label>
 
         <label className="flex items-center justify-between py-1 cursor-pointer">
           <span className="text-sm">{t('includeInTotals')}</span>
@@ -226,7 +255,7 @@ export const AccountsTab: React.FC = () => {
             type="checkbox"
             checked={formInclude}
             onChange={(e) => setFormInclude(e.target.checked)}
-            className="w-4 h-4 accent-[#ef5350]"
+            className="w-4 h-4 accent-expense"
           />
         </label>
       </div>
@@ -241,7 +270,7 @@ export const AccountsTab: React.FC = () => {
           setEditingAccount(null);
           setSelectedAccountId(null);
             }}
-            className="px-3 py-2.5 rounded-xl border border-[#ef5350]/40 text-[#ef5350] cursor-pointer"
+            className="px-3 py-2.5 rounded-xl border border-expense/40 text-expense cursor-pointer"
           >
             <Trash2 className="w-4 h-4" />
           </button>
@@ -249,7 +278,8 @@ export const AccountsTab: React.FC = () => {
         <button
           type="button"
           onClick={saveAccountForm}
-          className="flex-1 py-2.5 rounded-xl bg-[#ef5350] text-white font-semibold text-sm cursor-pointer"
+          disabled={!canSaveForm}
+          className="flex-1 py-2.5 rounded-xl bg-expense-fill text-white font-semibold text-sm cursor-pointer disabled:opacity-50"
         >
           {t('save')}
         </button>
@@ -265,6 +295,9 @@ export const AccountsTab: React.FC = () => {
     const ledgerTxs = data.transactions
       .filter((tx) => tx.accountId === acc.id || tx.toAccountId === acc.id)
       .sort((a, b) => b.date.localeCompare(a.date));
+    const today = toDateOnly(new Date());
+    const laterCount = ledgerTxs.filter((tx) => toDayKey(tx.date) > today).length;
+    const balanceToday = getBalanceOn(acc, data.transactions, data.settings, today);
 
     return (
       <div className="flex flex-col h-full relative">
@@ -294,7 +327,7 @@ export const AccountsTab: React.FC = () => {
             <>
               <div>
                 <div className="text-xs text-muted">{t('balancePayable')}</div>
-                <div className="text-lg font-bold text-[#ef5350]">
+                <div className="text-lg font-bold text-expense">
                   {formatMoney(comp.balancePayable, acc.currency, data.settings.subCurrencies)}
                 </div>
               </div>
@@ -307,7 +340,7 @@ export const AccountsTab: React.FC = () => {
               <button
                 type="button"
                 onClick={() => setCreatingTxForAccount(acc.id)}
-                className="px-3 py-1.5 rounded-xl bg-[#ef5350] text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
+                className="px-3 py-1.5 rounded-xl bg-expense-fill text-white text-xs font-semibold flex items-center gap-1 cursor-pointer"
               >
                 <CreditCard className="w-3.5 h-3.5" />
                 <span>{t('add')}</span>
@@ -317,18 +350,48 @@ export const AccountsTab: React.FC = () => {
             <>
               <div>
                 <div className="text-xs text-muted">{t('total')}</div>
-                <div className={`text-lg font-bold ${comp.balance >= 0 ? 'text-[#4a90e2]' : 'text-[#ef5350]'}`}>
+                <div className={`text-lg font-bold ${comp.balance >= 0 ? 'text-income' : 'text-expense'}`}>
                   {formatMoney(comp.balance, acc.currency, data.settings.subCurrencies)}
                 </div>
               </div>
               <button
                 type="button"
                 onClick={() => setCreatingTxForAccount(acc.id)}
-                className="px-3 py-1.5 rounded-xl bg-[#ef5350] text-white text-xs font-semibold cursor-pointer"
+                className="px-3 py-1.5 rounded-xl bg-expense-fill text-white text-xs font-semibold cursor-pointer"
               >
                 + {t('add')}
               </button>
             </>
+          )}
+        </div>
+
+        <div className="surface-bg px-4 py-2 border-b subtle-border flex flex-wrap items-center gap-2 text-xs">
+          {!isCard && laterCount > 0 && (
+            <span className="basis-full text-muted">
+              {t('balanceToday')}:{' '}
+              <span className="font-semibold text-primary">
+                {formatMoney(balanceToday, acc.currency, data.settings.subCurrencies)}
+              </span>{' '}
+              ({t('balanceTodayInfo').replace('{n}', String(laterCount))})
+            </span>
+          )}
+          <button
+            type="button"
+            onClick={() => setOpenDialog('equalize')}
+            className="px-3 py-1.5 rounded-xl elevated-bg border subtle-border font-semibold flex items-center gap-1.5 cursor-pointer hover:bg-tint"
+          >
+            <Scale className="w-3.5 h-3.5" />
+            {t('equalize')}
+          </button>
+          {isCard && (
+            <button
+              type="button"
+              onClick={() => setOpenDialog('pay')}
+              className="px-3 py-1.5 rounded-xl elevated-bg border subtle-border font-semibold flex items-center gap-1.5 cursor-pointer hover:bg-tint"
+            >
+              <CreditCard className="w-3.5 h-3.5" />
+              {t('payCard')}
+            </button>
           )}
         </div>
 
@@ -340,7 +403,7 @@ export const AccountsTab: React.FC = () => {
               const cat = tx.categoryId ? catMap.get(tx.categoryId) : undefined;
               const isIncomingTransfer = tx.type === 'transfer' && tx.toAccountId === acc.id;
               const color =
-                tx.type === 'income' || isIncomingTransfer ? 'text-[#4a90e2]' : 'text-[#ef5350]';
+                tx.type === 'income' || isIncomingTransfer ? 'text-income' : 'text-expense';
               return (
                 <div
                   key={tx.id}
@@ -349,12 +412,16 @@ export const AccountsTab: React.FC = () => {
                 >
                   <div className="min-w-0">
                     <div className="text-sm font-medium truncate">
-                      {cat?.icon ?? '🔁'} {tx.note || cat?.name || t('transfer')}
+                      {cat?.icon ?? (tx.type === 'transfer' ? '🔁' : '📌')} {tx.note || cat?.name || t(tx.type === 'transfer' ? 'transfer' : 'uncategorized')}
                     </div>
                     <div className="text-xs text-muted">{toDayKey(tx.date)}</div>
                   </div>
                   <span className={`text-sm font-medium ${color}`}>
-                    {formatMoney(tx.mainAmount, data.settings.mainCurrency, data.settings.subCurrencies)}
+                    {formatMoney(
+                      (isIncomingTransfer ? getTargetValue : getSourceValue)(tx, acc, data.settings),
+                      acc.currency,
+                      data.settings.subCurrencies
+                    )}
                   </span>
                 </div>
               );
@@ -372,6 +439,8 @@ export const AccountsTab: React.FC = () => {
             }}
           />
         )}
+        {openDialog === 'equalize' && <EqualizeDialog account={acc} onClose={() => setOpenDialog(null)} />}
+        {openDialog === 'pay' && <PayCardDialog card={acc} onClose={() => setOpenDialog(null)} />}
         {accountForm}
       </div>
     );
@@ -390,7 +459,7 @@ export const AccountsTab: React.FC = () => {
             aria-pressed={editMode}
             onClick={() => setEditMode((v) => !v)}
             className={`p-1.5 rounded-lg cursor-pointer ${
-              editMode ? 'text-[#ef5350] bg-[#ef5350]/10' : 'text-secondary hover:text-primary'
+              editMode ? 'text-expense bg-expense/10' : 'text-secondary hover:text-primary'
             }`}
           >
             <Pencil className="w-4 h-4" />
@@ -410,13 +479,13 @@ export const AccountsTab: React.FC = () => {
       <div className="grid grid-cols-3 text-center py-2.5 surface-bg border-b subtle-border text-xs">
         <div>
           <div className="text-muted">{t('assets')}</div>
-          <div className="text-[#4a90e2] font-semibold mt-0.5">
+          <div className="text-income font-semibold mt-0.5">
             {formatMoney(accountsSummary.assets, data.settings.mainCurrency, data.settings.subCurrencies, false)}
           </div>
         </div>
         <div>
           <div className="text-muted">{t('liabilities')}</div>
-          <div className="text-[#ef5350] font-semibold mt-0.5">
+          <div className="text-expense font-semibold mt-0.5">
             {formatMoney(accountsSummary.liabilities, data.settings.mainCurrency, data.settings.subCurrencies, false)}
           </div>
         </div>
@@ -449,13 +518,13 @@ export const AccountsTab: React.FC = () => {
                   <div className="col-span-4 text-muted font-medium">{grp.name}</div>
                   <div className="col-span-4 text-right">
                     <div className="text-[10px] text-muted">{t('balancePayable')}</div>
-                    <div className="text-[#ef5350] font-medium">
+                    <div className="text-expense font-medium">
                       {formatMoney(groupPayable, data.settings.mainCurrency, data.settings.subCurrencies)}
                     </div>
                   </div>
                   <div className="col-span-4 text-right">
                     <div className="text-[10px] text-muted">{t('outstBalance')}</div>
-                    <div className="text-[#ef5350] font-medium">
+                    <div className="text-expense font-medium">
                       {formatMoney(groupOutst, data.settings.mainCurrency, data.settings.subCurrencies)}
                     </div>
                   </div>
@@ -463,7 +532,7 @@ export const AccountsTab: React.FC = () => {
               ) : (
                 <div className="flex items-center justify-between px-4 py-2 bg-strip border-y subtle-border text-xs">
                   <span className="text-muted font-medium">{grp.name}</span>
-                  <span className={groupTotal >= 0 ? 'text-[#4a90e2] font-medium' : 'text-[#ef5350] font-medium'}>
+                  <span className={groupTotal >= 0 ? 'text-income font-medium' : 'text-expense font-medium'}>
                     {formatMoney(groupTotal, data.settings.mainCurrency, data.settings.subCurrencies)}
                   </span>
                 </div>
@@ -488,14 +557,14 @@ export const AccountsTab: React.FC = () => {
                             )}
                           </div>
                           <div className="col-span-4 text-right">
-                            <div className="text-sm font-medium text-[#ef5350]">
+                            <div className="text-sm font-medium text-expense">
                               {formatMoney(comp.balancePayable, comp.account.currency, data.settings.subCurrencies)}
                             </div>
                             <div className="text-[11px] text-muted">
                               {formatMoney(comp.balance, comp.account.currency, data.settings.subCurrencies)}
                             </div>
                           </div>
-                          <div className="col-span-4 text-right text-sm font-medium text-[#ef5350]">
+                          <div className="col-span-4 text-right text-sm font-medium text-expense">
                             {formatMoney(comp.outstBalance, comp.account.currency, data.settings.subCurrencies)}
                           </div>
                         </div>
@@ -510,7 +579,7 @@ export const AccountsTab: React.FC = () => {
                             )}
                           </div>
                           <span
-                            className={`text-sm font-medium ${comp.balance >= 0 ? 'text-[#4a90e2]' : 'text-[#ef5350]'}`}
+                            className={`text-sm font-medium ${comp.balance >= 0 ? 'text-income' : 'text-expense'}`}
                           >
                             {formatMoney(comp.balance, comp.account.currency, data.settings.subCurrencies)}
                           </span>
@@ -522,7 +591,7 @@ export const AccountsTab: React.FC = () => {
                         type="button"
                         aria-label={`${t('delete')}: ${comp.account.name}`}
                         onClick={() => confirmDeleteAccount(comp.account)}
-                        className="shrink-0 p-2 mr-2 text-[#ef5350] cursor-pointer"
+                        className="shrink-0 p-2 mr-2 text-expense cursor-pointer"
                       >
                         <Trash2 className="w-4 h-4" />
                       </button>

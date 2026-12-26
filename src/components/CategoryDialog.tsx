@@ -94,7 +94,7 @@ export const CategoryDialog: React.FC<CategoryDialogProps> = ({ type, category, 
           />
         </div>
         {isTaken && (
-          <p role="alert" className="text-xs text-[#ef5350]">
+          <p role="alert" className="text-xs text-expense">
             {t('categoryExists')}
           </p>
         )}
@@ -126,7 +126,7 @@ export const CategoryDialog: React.FC<CategoryDialogProps> = ({ type, category, 
                 aria-pressed={emoji === icon}
                 onClick={() => setIcon(emoji)}
                 className={`h-11 rounded-xl border text-2xl flex items-center justify-center cursor-pointer ${
-                  emoji === icon ? 'border-[#ef5350] bg-[#ef5350]/15' : 'border-transparent hover:bg-tint'
+                  emoji === icon ? 'border-expense bg-expense/15' : 'border-transparent hover:bg-tint'
                 }`}
               >
                 {emoji}
@@ -179,7 +179,7 @@ export const CategoryDialog: React.FC<CategoryDialogProps> = ({ type, category, 
             <button
               type="button"
               onClick={() => setConfirmDelete(true)}
-              className="px-4 py-3 rounded-xl elevated-bg text-sm font-medium text-[#ef5350] flex items-center gap-1.5 cursor-pointer"
+              className="px-4 py-3 rounded-xl elevated-bg text-sm font-medium text-expense flex items-center gap-1.5 cursor-pointer"
             >
               <Trash2 className="w-4 h-4" /> {t('delete')}
             </button>
@@ -187,7 +187,7 @@ export const CategoryDialog: React.FC<CategoryDialogProps> = ({ type, category, 
           <button
             type="submit"
             disabled={!name.trim() || isTaken}
-            className="flex-1 py-3 rounded-xl bg-[#ef5350] text-white text-sm font-semibold cursor-pointer disabled:opacity-40"
+            className="flex-1 py-3 rounded-xl bg-expense-fill text-white text-sm font-semibold cursor-pointer disabled:opacity-40"
           >
             {t(category ? 'save' : 'add')}
           </button>

@@ -4,7 +4,8 @@ import { useFinance } from '../context/FinanceContext';
 import { useT, type TranslationKey } from '../i18n/translations';
 import type { ReceiptScanError, ReceiptScanResult } from '../lib/api';
 import { computeMainValues } from '../utils/accounting';
-import { evaluateCalculatorExpr, formatMoney, toDateOnly } from '../utils/format';
+import { formatMoney, toDateOnly } from '../utils/format';
+import { readAmount } from '../utils/importExport';
 import {
   buildReceiptEntries,
   getReceiptCategories,
@@ -67,7 +68,7 @@ export const ReceiptScanDialog: React.FC<ReceiptScanDialogProps> = ({ scan, acco
 
       {!result && (
         <div role="status" className="py-10 flex flex-col items-center gap-3 text-center">
-          <Loader2 className="w-7 h-7 animate-spin text-[#ef5350]" />
+          <Loader2 className="w-7 h-7 animate-spin text-expense" />
           <span className="text-sm">{t('receiptReading')}</span>
           <span className="text-xs text-muted">{t('receiptNotStored')}</span>
         </div>
@@ -80,7 +81,7 @@ export const ReceiptScanDialog: React.FC<ReceiptScanDialogProps> = ({ scan, acco
           <button
             type="button"
             onClick={result.error === 'signed_out' ? onClose : onRetry}
-            className="py-2.5 rounded-xl bg-[#ef5350] text-white text-sm font-semibold cursor-pointer"
+            className="py-2.5 rounded-xl bg-expense-fill text-white text-sm font-semibold cursor-pointer"
           >
             {t(result.error === 'signed_out' ? 'close' : 'receiptRetry')}
           </button>
@@ -129,7 +130,7 @@ const ReceiptReview: React.FC<{ receipt: ScannedReceipt; initialAccountId: strin
     setLines((prev) => prev.map((line, i) => (i === index ? { ...line, ...patch } : line)));
   const money = (amount: number) => formatMoney(amount, currency, subCurrencies);
 
-  const amounts = lines.map((line) => evaluateCalculatorExpr(line.amountText));
+  const amounts = lines.map((line) => readAmount(line.amountText));
   const items = lines.map((line, i) => ({
     name: line.name,
     amount: amounts[i] ?? 0,
@@ -222,14 +223,14 @@ const ReceiptReview: React.FC<{ receipt: ScannedReceipt; initialAccountId: strin
                   value={line.amountText}
                   onChange={(e) => change(i, { amountText: e.target.value })}
                   className={`w-24 px-2 py-1.5 rounded-lg input-bg outline-none text-sm text-right ${
-                    amounts[i] === null ? 'ring-1 ring-[#ef5350]' : ''
+                    amounts[i] === null ? 'ring-1 ring-expense' : ''
                   }`}
                 />
                 <button
                   type="button"
                   aria-label={`${t('delete')}: ${line.name}`}
                   onClick={() => setLines((prev) => prev.filter((_, n) => n !== i))}
-                  className="p-1 text-muted hover:text-[#ef5350] cursor-pointer"
+                  className="p-1 text-muted hover:text-expense cursor-pointer"
                 >
                   <X className="w-4 h-4" />
                 </button>
@@ -239,7 +240,7 @@ const ReceiptReview: React.FC<{ receipt: ScannedReceipt; initialAccountId: strin
                 value={line.categoryId}
                 onChange={(e) => change(i, { categoryId: e.target.value })}
                 className={`w-full px-2 py-1.5 rounded-lg input-bg outline-none text-xs ${
-                  line.categoryId ? 'text-secondary' : 'ring-1 ring-[#ef5350] text-[#ef5350]'
+                  line.categoryId ? 'text-secondary' : 'ring-1 ring-expense text-expense'
                 }`}
               >
                 {!line.categoryId && <option value="">{t('receiptPickCategory')}</option>}
@@ -261,7 +262,7 @@ const ReceiptReview: React.FC<{ receipt: ScannedReceipt; initialAccountId: strin
           return (
             <div key={id} className="flex justify-between gap-3">
               <span className="truncate">{choices.find((c) => c.id === id)?.name}</span>
-              <span className={entry.amount > 0 ? '' : 'text-[#ef5350]'}>{money(entry.amount)}</span>
+              <span className={entry.amount > 0 ? '' : 'text-expense'}>{money(entry.amount)}</span>
             </div>
           );
         })}
@@ -274,7 +275,7 @@ const ReceiptReview: React.FC<{ receipt: ScannedReceipt; initialAccountId: strin
         type="button"
         disabled={!canSave}
         onClick={save}
-        className="py-3 rounded-xl bg-[#ef5350] text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
+        className="py-3 rounded-xl bg-expense-fill text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
       >
         {t('save')}
       </button>

@@ -1,5 +1,8 @@
 import type { LanguageCode, SubCurrency } from '../types/finance';
 
+/** A gram of gold. It can hold savings but is no main currency. */
+export const GOLD = 'GAU';
+
 export const CURRENCY_SYMBOLS: Record<string, string> = {
   TRY: '₺',
   USD: '$',
@@ -8,6 +11,7 @@ export const CURRENCY_SYMBOLS: Record<string, string> = {
   JPY: '¥',
   CHF: 'CHF',
   CAD: 'C$',
+  [GOLD]: 'gr',
 };
 
 /** The ISO code of a currency as people type it: "TL", "₺" and "try" are TRY. An unknown text only becomes upper case. */
@@ -25,6 +29,14 @@ export function getCurrencySymbol(code: string, subCurrencies?: SubCurrency[]): 
 
 /** Rounds to the cent. Adding 0 turns -0 into 0. */
 export const round2 = (n: number): number => Math.round(n * 100) / 100 + 0;
+
+/** An amount as the forms show it for editing: "12", "12,50". Both `evaluateCalculatorExpr` and `readAmount` read it back. */
+export const toAmountText = (amount: number): string =>
+  (Number.isInteger(amount) ? String(amount) : amount.toFixed(2)).replace('.', ',');
+
+/** A number without decimals, for charts and other small places. */
+export const formatWhole = (value: number): string =>
+  new Intl.NumberFormat('tr-TR', { maximumFractionDigits: 0 }).format(value);
 
 export function formatMoney(
   amount: number,
@@ -68,6 +80,25 @@ export function formatMonthTitle(year: number, monthIndex: number, lang: Languag
     month: 'short',
     year: 'numeric',
   }).format(d);
+}
+
+/** "5 Oca" or "5 Oca 2027" for a day (YYYY-MM-DD), whatever the time zone. */
+export function formatDay(day: string, lang: LanguageCode, withYear = false): string {
+  return new Intl.DateTimeFormat(lang === 'tr' ? 'tr-TR' : 'en-GB', {
+    day: 'numeric',
+    month: 'short',
+    ...(withYear && { year: 'numeric' }),
+    timeZone: 'UTC',
+  }).format(new Date(`${day}T12:00:00Z`));
+}
+
+/** "Ocak 2027" for a month (YYYY-MM). */
+export function formatMonthName(month: string, lang: LanguageCode): string {
+  return new Intl.DateTimeFormat(lang === 'tr' ? 'tr-TR' : 'en-GB', {
+    month: 'long',
+    year: 'numeric',
+    timeZone: 'UTC',
+  }).format(new Date(`${month}-15T12:00:00Z`));
 }
 
 export function toDateOnly(d: Date): string {
@@ -116,7 +147,7 @@ export function getFinancialMonthOf(date: Date, monthlyStartDay = 1): { year: nu
 
 /**
  * Evaluates a simple calculator expression safely (no eval).
- * Supports digits, decimal dot/comma, +, -, *, /, parentheses.
+ * Supports digits, decimal dot/comma, +, -, *, /, parentheses. It knows no thousands: "1.234,50" is null, see `readAmount`.
  */
 export function evaluateCalculatorExpr(raw: string): number | null {
   const normalized = raw
@@ -140,8 +171,10 @@ export function evaluateCalculatorExpr(raw: string): number | null {
       while (pos < normalized.length && /[0-9.]/.test(normalized[pos])) {
         pos++;
       }
-      const val = Number.parseFloat(normalized.slice(start, pos));
-      if (Number.isNaN(val)) throw new Error('Invalid number');
+      const text = normalized.slice(start, pos);
+      // `parseFloat` would read "1.2.3" as 1.2. A number that is still being typed can end with its comma.
+      if (!/^[+-]?(\d+\.?\d*|\.\d+)$/.test(text)) throw new Error('Invalid number');
+      const val = Number.parseFloat(text);
       return val;
     };
 

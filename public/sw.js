@@ -1,4 +1,4 @@
-const CACHE_NAME = 'monexa-shell-v2';
+const CACHE_NAME = 'monexa-shell-v3';
 const STATIC_FILES = ['/manifest.webmanifest', '/icon.svg', '/icon-192.png', '/icon-512.png', '/apple-touch-icon.png'];
 
 const isHtml = (response) => (response.headers.get('Content-Type') || '').includes('text/html');
@@ -7,31 +7,43 @@ const isHtml = (response) => (response.headers.get('Content-Type') || '').includ
 async function store(cache, url) {
   const response = await fetch(url);
   if (!response.ok || isHtml(response)) throw new Error(`Cannot cache ${url}`);
-  await cache.put(url, response);
+  await cache.put(url, response.clone());
+  return response;
+}
+
+/** The files of the build that a page or a script names: "/assets/x-<hash>.js" in the page, "./x-<hash>.js" in a script. */
+const findAssets = (text) =>
+  [...text.matchAll(/["'`](?:\.\/|\/?assets\/)([\w.-]+-[\w-]{8}\.\w+)["'`]/g)].map((match) => `/assets/${match[1]}`);
+
+/** Stores what is missing of the files the page needs, also of those its scripts load later. Returns all of them. */
+async function storeAssets(cache, html) {
+  const assets = new Set();
+  const add = async (url) => {
+    if (assets.has(url)) return;
+    assets.add(url);
+    const response = (await cache.match(url, { ignoreVary: true })) || (await store(cache, url));
+    if (url.endsWith('.js')) await Promise.all(findAssets(await response.text()).map(add));
+  };
+  await Promise.all(findAssets(html).map(add));
+  return assets;
 }
 
 /**
- * Stores the page with every /assets/ file it names. The page goes last: if a file fails, the old page and its files
+ * Stores the page with every /assets/ file it can load. The page goes last: if a file fails, the old page and its files
  * stay usable together. Files of an older version are removed afterwards.
  */
 async function storeShell(page) {
   if (!page.ok || page.redirected || !isHtml(page)) throw new Error('Not the app page');
   const cache = await caches.open(CACHE_NAME);
   const html = await page.clone().text();
-  const assets = [...new Set(html.match(/\/assets\/[^"'\s>]+/g) || [])];
-
-  const missing = [];
-  for (const url of assets) if (!(await cache.match(url, { ignoreVary: true }))) missing.push(url);
+  const assets = await storeAssets(cache, html);
   const stored = await cache.match('/', { ignoreVary: true });
-  if (!missing.length && stored && (await stored.text()) === html) return;
-
-  await Promise.all(missing.map((url) => store(cache, url)));
+  if (stored && (await stored.text()) === html) return;
   await cache.put('/', page);
 
-  if (!missing.length) return;
   for (const request of await cache.keys()) {
     const { pathname } = new URL(request.url);
-    if (pathname.startsWith('/assets/') && !assets.includes(pathname)) await cache.delete(request);
+    if (pathname.startsWith('/assets/') && !assets.has(pathname)) await cache.delete(request);
   }
 }
 

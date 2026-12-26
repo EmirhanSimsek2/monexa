@@ -65,5 +65,6 @@ export function createDefaultSnapshot(): AppDataSnapshot {
     bookmarks: [],
     budgets: [],
     repeatRules: [],
+    goals: [],
   };
 }

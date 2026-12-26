@@ -53,7 +53,7 @@ export class ErrorBoundary extends React.Component<{ children: React.ReactNode }
           <button
             type="button"
             onClick={() => window.location.reload()}
-            className="w-full py-2.5 rounded-xl bg-[#ef5350] text-white font-semibold text-sm cursor-pointer"
+            className="w-full py-2.5 rounded-xl bg-expense-fill text-white font-semibold text-sm cursor-pointer"
           >
             {text.reload}
           </button>

@@ -2,6 +2,7 @@ import React, { useEffect, useState } from 'react';
 import { Delete, Lock } from 'lucide-react';
 import { useFinance } from '../context/FinanceContext';
 import { useDialog } from '../hooks/useDialog';
+import { useKeys } from '../hooks/useKeys';
 import { useT, type TranslationKey } from '../i18n/translations';
 import type { LoginResult } from '../lib/api';
 import { getPasscodeWaitMs } from '../utils/passcode';
@@ -43,6 +44,17 @@ export const PasscodeLock: React.FC = () => {
     setWaitMs(getPasscodeWaitMs());
   };
 
+  const removeDigit = () => {
+    if (!checking) setDigits((d) => d.slice(0, -1));
+  };
+
+  useKeys(panelRef, (key) => {
+    if (/^[0-9]$/.test(key)) void pressDigit(key);
+    else if (key === 'Backspace') removeDigit();
+    else return false;
+    return true;
+  });
+
   return (
     <div
       ref={panelRef}
@@ -50,11 +62,11 @@ export const PasscodeLock: React.FC = () => {
       aria-modal="true"
       aria-label={t('enterPasscode')}
       tabIndex={-1}
-      className="fixed inset-0 z-[100] app-bg text-primary flex flex-col items-center justify-center p-6 outline-none"
+      className="fixed inset-0 z-[100] app-bg text-primary flex flex-col items-center justify-center-safe overflow-y-auto p-6 outline-none"
     >
-      <Lock className="w-10 h-10 text-[#ef5350] mb-3" />
+      <Lock className="w-10 h-10 text-expense mb-3" />
       <h2 className="text-base font-semibold mb-1">{t('enterPasscode')}</h2>
-      <div role="alert" className="min-h-5 text-xs text-[#ef5350]">
+      <div role="alert" className="min-h-5 text-xs text-expense">
         {error && <p>{t(error)}</p>}
       </div>
       {isWaiting && (
@@ -69,7 +81,7 @@ export const PasscodeLock: React.FC = () => {
             key={i}
             className={`w-3.5 h-3.5 rounded-full border ${
               i < digits.length
-                ? 'bg-[#ef5350] border-[#ef5350]'
+                ? 'bg-expense border-expense'
                 : 'border-line-strong'
             }`}
           />
@@ -97,9 +109,7 @@ export const PasscodeLock: React.FC = () => {
         </button>
         <button
           type="button"
-          onClick={() => {
-            if (!checking) setDigits((d) => d.slice(0, -1));
-          }}
+          onClick={removeDigit}
           aria-label={t('backspace')}
           className="h-16 rounded-full flex items-center justify-center text-secondary hover:text-primary cursor-pointer"
         >
@@ -172,11 +182,11 @@ export const LoginScreen: React.FC = () => {
               aria-label={t('loginPassword')}
               className="w-full px-4 py-3 rounded-xl input-bg text-sm outline-none"
             />
-            {error && <p role="alert" className="text-xs text-[#ef5350]">{t(error)}</p>}
+            {error && <p role="alert" className="text-xs text-expense">{t(error)}</p>}
             <button
               type="submit"
               disabled={loading}
-              className="w-full py-3 rounded-xl bg-[#ef5350] text-white font-semibold text-sm cursor-pointer disabled:opacity-50"
+              className="w-full py-3 rounded-xl bg-expense-fill text-white font-semibold text-sm cursor-pointer disabled:opacity-50"
             >
               {t('signIn')}
             </button>

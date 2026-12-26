@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { Account, AccountGroup, RepeatRule, Transaction } from '../types/finance';
+import type { Account, AccountGroup, AppDataSnapshot, RepeatRule, Transaction } from '../types/finance';
 import { createDefaultSnapshot } from '../data/seedData';
 import {
   addMonthsClamped,
@@ -7,9 +7,16 @@ import {
   computeAccountsSummary,
   computeMainValues,
   convertMainCurrency,
+  editRepeatRule,
   expandDueRepeatRules,
   getCardCutoffDate,
+  getFlow,
+  getSourceValue,
   resumeRepeatRule,
+  toStatEntries,
+  withAccount,
+  withAccountAmounts,
+  withSettings,
 } from './accounting';
 import { toDateOnly } from './format';
 
@@ -129,6 +136,20 @@ describe('computeAccountsSummary', () => {
     const { byAccountId, liabilities } = summarize([card(), account({ id: 'bank' })], [...charges, out]);
     expect(byAccountId.card).toMatchObject(expected);
     expect(liabilities).toBe(205.5); // the debt is the same on both days
+  });
+
+  it('does not change the total with a card payment dated in the future', () => {
+    const accounts = [card(), account({ id: 'bank', initialBalance: 1000 })];
+    const before = summarize(accounts, charges);
+    const { total, assets, liabilities } = summarize(accounts, [...charges, payment('2027-01-05', 100)]);
+    expect(total).toBe(before.total);
+    expect({ assets, liabilities }).toEqual({ assets: before.assets - 100, liabilities: before.liabilities - 100 });
+  });
+
+  it('counts a charge of today as payable, at any hour, on a card without a settlement day', () => {
+    const open = card({ settlementDay: null });
+    const { byAccountId } = summarize([open], [tx('2026-12-24', 50, onCard), tx('2026-12-25', 7, onCard)]);
+    expect(byAccountId.card).toMatchObject({ balancePayable: 50, outstBalance: 7 }); // TODAY is before noon UTC
   });
 
   it('takes a transfer fee from the source account only', () => {
@@ -269,6 +290,7 @@ describe('convertMainCurrency', () => {
     settings: { ...defaults.settings, ...SETTINGS },
     accounts: [account({ id: 'bank', initialBalance: 1000 })],
     budgets: [{ id: 'b', categoryId: null, period: 'monthly' as const, amount: 1000 }],
+    goals: [{ id: 'g', name: 'Trip', targetAmount: 2000, savedAmount: 400, sortOrder: 0 }],
   };
 
   it('converts what is kept in the main currency and leaves the original amounts', () => {
@@ -412,8 +434,174 @@ describe('repeat rules', () => {
     expect(new Set([...first.days, ...second.days]).size).toBe(410);
   });
 
+  it('takes new values and keeps the rest of the rule', () => {
+    const old = rule({ nextDate: '2026-12-31' });
+    const edited = editRepeatRule(old, { amount: 12, frequency: 'monthly', nextDate: '2027-01-05', endDate: '2027-06-01' }, TODAY);
+    expect(edited).toEqual({
+      ...old,
+      nextDate: '2027-01-05',
+      endDate: '2027-06-01',
+      template: { ...old.template, amount: 12, anchorDay: 5 },
+    });
+  });
+
+  it('keeps the day of the month when the next date is not changed', () => {
+    const february = rule({ nextDate: '2027-02-28' });
+    const edited = editRepeatRule(february, { amount: 12, frequency: 'monthly', nextDate: '2027-02-28', endDate: null }, TODAY);
+    expect(edited.template.anchorDay).toBe(31);
+  });
+
   it('skips the dates that passed while a rule was paused', () => {
     const resumed = resumeRepeatRule(rule({ active: false }), TODAY);
     expect(resumed).toMatchObject({ active: true, nextDate: '2026-12-31' });
+  });
+});
+
+describe('account amounts', () => {
+  const defaults = createDefaultSnapshot();
+  const withRate = (usd: number) => ({
+    mainCurrency: 'TRY',
+    subCurrencies: [{ code: 'USD', symbol: '$', rateToMain: usd }, SETTINGS.subCurrencies[1]],
+  });
+  const snapshot = (usd: number, transactions: Transaction[] = []): AppDataSnapshot => ({
+    ...defaults,
+    settings: { ...defaults.settings, ...withRate(usd) },
+    accountGroups: GROUPS,
+    accounts: [account({ id: 'bank', initialBalance: 100_000 }), account({ id: 'usd', currency: 'USD' })],
+    transactions,
+  });
+  const balanceOf = (data: AppDataSnapshot, id: string) =>
+    computeAccountsSummary(data.accountGroups, data.accounts, data.transactions, data.settings, TODAY).byAccountId[id].balance;
+  const changeRate = (data: AppDataSnapshot, usd: number) => withSettings(data, { ...data.settings, ...withRate(usd) });
+
+  const toUsd = tx('2026-12-01', 35_500, { type: 'transfer', toAccountId: 'usd' });
+  const fromUsd = tx('2026-12-02', 100, {
+    type: 'transfer', currency: 'USD', exchangeRate: 35.5, mainAmount: 3550, feeAmount: 71, accountId: 'usd', toAccountId: 'bank',
+  });
+
+  it('keeps the balance of a foreign account when its rate changes', () => {
+    const data = snapshot(35.5);
+    const saved = { ...data, transactions: [withAccountAmounts(toUsd, data)] };
+    expect(saved.transactions[0]).toMatchObject({ accountAmount: null, toAmount: 1000 });
+    expect(balanceOf(saved, 'usd')).toBe(1000);
+    expect(balanceOf(changeRate(saved, 45), 'usd')).toBe(1000);
+  });
+
+  it('keeps the balance that old entries without the amounts had before the change', () => {
+    const old = snapshot(35.5, [toUsd, fromUsd]);
+    const before = balanceOf(old, 'usd');
+    expect(before).toBe(898); // 1000 - 100 - 2 of fee
+    const after = changeRate(old, 45);
+    expect(balanceOf(after, 'usd')).toBe(before);
+    expect(balanceOf(after, 'bank')).toBe(balanceOf(old, 'bank'));
+    expect(balanceOf(changeRate(after, 50), 'usd')).toBe(before);
+  });
+
+  it('keeps the balances through a change of the main currency and a later rate', () => {
+    const old = snapshot(35.5, [toUsd, fromUsd, tx('2026-12-03', 20, { currency: 'USD', exchangeRate: 30, mainAmount: 600 })]);
+    const balances = (data: AppDataSnapshot) => ['bank', 'usd'].map((id) => balanceOf(data, id));
+    const converted = convertMainCurrency(old, 'USD', 35.5);
+    expect(balances(converted)).toEqual(balances(old));
+    const later = withSettings(converted, {
+      ...converted.settings,
+      subCurrencies: converted.settings.subCurrencies.map((s) => (s.code === 'TRY' ? { ...s, rateToMain: 0.02 } : s)),
+    });
+    expect(balances(later)).toEqual(balances(old));
+  });
+
+  it('touches only the entries of accounts whose rate changes', () => {
+    const plain = tx('2026-12-01', 5);
+    const data = snapshot(35.5, [plain, toUsd]);
+    expect(changeRate(data, 45).transactions[0]).toBe(plain);
+    const themed = withSettings(data, { ...data.settings, theme: 'light' });
+    expect(themed.transactions).toBe(data.transactions);
+  });
+
+  it('does not store a one to one amount while the rate is unknown', () => {
+    const data = { ...snapshot(35.5), settings: { ...defaults.settings, mainCurrency: 'TRY', subCurrencies: [] } };
+    const entry = withAccountAmounts(toUsd, data);
+    expect(entry.toAmount).toBeNull();
+    const rated = withSettings({ ...data, transactions: [entry] }, { ...data.settings, ...withRate(35.5) });
+    expect(balanceOf(rated, 'usd')).toBe(1000);
+  });
+
+  it('takes the amount the user typed as received', () => {
+    const data = snapshot(35.5);
+    const entry = withAccountAmounts({ ...toUsd, toAmount: 987.65 }, data);
+    expect(balanceOf({ ...data, transactions: [entry] }, 'usd')).toBe(987.65);
+  });
+
+  it('keeps what is stored on an edit, and its rate when the amount changes', () => {
+    const data = snapshot(45);
+    const stored = { ...toUsd, toAmount: 1000 };
+    const edit = (fields: Partial<Transaction>) =>
+      withAccountAmounts({ ...stored, toAmount: undefined, ...fields }, data, stored).toAmount;
+    expect(edit({ note: 'x' })).toBe(1000);
+    expect(edit({ amount: 71_000, mainAmount: 71_000 })).toBe(2000);
+    expect(edit({ toAccountId: 'other' })).toBeNull();
+  });
+
+  it('drops the amounts when the currency of the account changes', () => {
+    const data = snapshot(35.5, [{ ...toUsd, toAmount: 1000 }]);
+    const euro = withAccount(data, { ...data.accounts[1], currency: 'EUR' });
+    expect(euro.transactions[0].toAmount).toBeNull();
+    const renamed = withAccount(data, { ...data.accounts[1], name: 'Dollar' });
+    expect(renamed.transactions).toBe(data.transactions);
+  });
+
+  it('splits them exactly over installments, with the fee in the first', () => {
+    const data = snapshot(35.5);
+    const base = withAccountAmounts(
+      tx('2026-01-15', 1000, { type: 'transfer', accountId: 'usd', toAccountId: 'bank', feeAmount: 71 }),
+      data
+    );
+    const items = buildInstallmentTransactions(base, 3);
+    expect(sumCents(items.map((t) => t.accountAmount ?? 0))).toBe(Math.round(base.accountAmount! * 100));
+    expect(items[0].accountAmount! - items[1].accountAmount!).toBeCloseTo(2);
+    for (const months of [2, 7, 36]) {
+      const slices = buildInstallmentTransactions(withAccountAmounts(tx('2026-01-15', 999.99, { accountId: 'usd' }), data), months);
+      expect(sumCents(slices.map((t) => t.accountAmount ?? 0))).toBe(2817); // 999.99 / 35.5
+    }
+  });
+
+  it('shows an entry in the currency of the account', () => {
+    const { settings } = snapshot(35.5);
+    const usd = account({ id: 'usd', currency: 'USD' });
+    expect(getSourceValue(fromUsd, usd, settings)).toBe(102);
+    expect(getSourceValue({ ...fromUsd, accountAmount: 103 }, usd, settings)).toBe(103);
+  });
+});
+
+describe('transfer fees', () => {
+  const transfer = tx('2026-12-01', 300, { type: 'transfer', toAccountId: 'savings', feeAmount: 5.5 });
+
+  it('are an expense, while the transfer itself is not', () => {
+    expect(getFlow(transfer)).toEqual({ income: 0, expense: 5.5 });
+    expect(getFlow(tx('2026-12-01', 10))).toEqual({ income: 0, expense: 10 });
+    expect(getFlow(tx('2026-12-01', 10, { type: 'income' }))).toEqual({ income: 10, expense: 0 });
+  });
+
+  it('become entries of their own in the statistics', () => {
+    const plain = tx('2026-12-02', 10);
+    const entries = toStatEntries([transfer, { ...transfer, feeAmount: 0 }, plain]);
+    expect(entries).toHaveLength(2);
+    expect(entries[0]).toMatchObject({ type: 'expense', mainAmount: 5.5, categoryId: 'transfer-fee' });
+    expect(entries[1]).toBe(plain);
+  });
+});
+
+describe('broken repeat rules', () => {
+  it.each([[0], [NaN], [-1]])('adds a day once with the interval %d', (intervalCount) => {
+    const broken: RepeatRule = {
+      id: '11111111-2222-4333-8444-555555555555',
+      frequency: 'daily',
+      intervalCount,
+      nextDate: '2026-12-01',
+      active: true,
+      template: { type: 'expense', amount: 1, currency: 'TRY', accountId: 'bank', note: '', description: '', tags: [] },
+    };
+    const { updatedRules, newTransactions } = expandDueRepeatRules([broken], [], SETTINGS, TODAY);
+    expect(newTransactions).toHaveLength(1);
+    expect(updatedRules[0].nextDate).toBe('2026-12-01');
   });
 });

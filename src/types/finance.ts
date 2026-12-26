@@ -2,7 +2,8 @@ export type TransactionType = 'income' | 'expense' | 'transfer';
 export type AccountGroupType = 'cash' | 'bank' | 'card' | 'savings' | 'other';
 export type LanguageCode = 'tr' | 'en';
 export type ThemeMode = 'dark' | 'light';
-export type MainTab = 'trans' | 'stats' | 'accounts' | 'more';
+/** The first three are only on wide screens. */
+export type MainTab = 'home' | 'plan' | 'table' | 'trans' | 'stats' | 'accounts' | 'more';
 export type TransSubTab = 'daily' | 'calendar' | 'monthly' | 'summary' | 'description';
 export type StatsSubTab = 'stats' | 'budget' | 'note';
 export type StatsPeriodMode = 'weekly' | 'monthly' | 'annually' | 'period' | 'list' | 'trend';
@@ -21,11 +22,15 @@ export interface UserSettings {
   mainCurrency: string;
   subCurrencies: SubCurrency[];
   monthlyStartDay: number; // 1..28
-  carryOver: boolean; // unused; kept so old data, backups and the cloud row still match
+  carryOver: boolean; // what a monthly budget leaves over goes on to the next month
   passcodeHash: string | null;
-  alarmEnabled: boolean; // unused, as carryOver
-  alarmTime: string; // unused, as carryOver
-  copyPasteEnabled: boolean; // unused, as carryOver
+  alarmEnabled: boolean; // unused; kept so old data, backups and the cloud row still match
+  alarmTime: string; // unused, as alarmEnabled
+  copyPasteEnabled: boolean; // unused, as alarmEnabled
+  /** Fetch the exchange rates once a day; on unless it is false. */
+  autoRates?: boolean | null;
+  /** The last day (YYYY-MM-DD) the rates were fetched. */
+  ratesDate?: string | null;
 }
 
 export interface AccountGroup {
@@ -75,6 +80,10 @@ export interface Transaction {
   exchangeRate: number;
   mainAmount: number; // converted to main currency
   feeAmount: number; // transfer fee in main currency (typed in the transaction currency)
+  /** What `accountId` gains or loses, fee included, in its own currency; null when `amount` says it, or for old rows. */
+  accountAmount?: number | null;
+  /** What `toAccountId` receives, in its own currency; null when `amount` says it, or for old rows. */
+  toAmount?: number | null;
   accountId: string;
   toAccountId?: string | null;
   categoryId?: string | null;
@@ -113,6 +122,18 @@ export interface Budget {
   amount: number;
 }
 
+/** Something to save for, in the main currency. */
+export interface Goal {
+  id: string;
+  name: string;
+  targetAmount: number;
+  /** Used without an account; with one, its balance is what has been saved. */
+  savedAmount: number;
+  targetDate?: string | null; // YYYY-MM-DD
+  accountId?: string | null;
+  sortOrder: number;
+}
+
 export interface RepeatRule {
   id: string;
   frequency: RepeatFrequency;
@@ -149,4 +170,5 @@ export interface AppDataSnapshot {
   bookmarks: Bookmark[];
   budgets: Budget[];
   repeatRules: RepeatRule[];
+  goals: Goal[];
 }

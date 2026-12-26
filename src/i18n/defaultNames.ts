@@ -67,8 +67,8 @@ const PAIRS: Record<NameKind, Array<[en: string, tr: string]>> = {
   ],
 };
 
-/** Lower case in which I, İ, ı and i are the same, because capitals do not tell which language a name is in. */
-const fold = (text: string) => text.toLowerCase().replace(/\u0307/g, '').replace(/ı/g, 'i');
+/** For comparing and searching: lower case in which I, İ, ı and i are the same, because capitals do not tell which language a name is in. */
+export const fold = (text: string) => text.toLowerCase().replace(/\u0307/g, '').replace(/ı/g, 'i');
 
 const LOOKUP = Object.fromEntries(
   Object.entries(PAIRS).map(([kind, pairs]) => [

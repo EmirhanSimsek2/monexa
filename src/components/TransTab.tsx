@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useMemo, useState } from 'react';
 import {
   ChevronLeft,
   ChevronRight,
@@ -10,8 +10,10 @@ import {
   X,
 } from 'lucide-react';
 import { useFinance } from '../context/FinanceContext';
+import { fold } from '../i18n/defaultNames';
 import { useT } from '../i18n/translations';
 import type { Bookmark, Transaction, TransSubTab } from '../types/finance';
+import { getFlow } from '../utils/accounting';
 import { clickable } from '../utils/a11y';
 import {
   formatDateHeader,
@@ -39,6 +41,7 @@ export const TransTab: React.FC = () => {
   const [subTab, setSubTab] = useState<TransSubTab>('daily');
   const [searchOpen, setSearchOpen] = useState(false);
   const [searchQuery, setSearchQuery] = useState('');
+  const [searchesAllTime, setSearchesAllTime] = useState(false);
   const [filterOpen, setFilterOpen] = useState(false);
   const [filterType, setFilterType] = useState<'all' | 'income' | 'expense' | 'transfer'>('all');
   const [filterAccountId, setFilterAccountId] = useState<string>('all');
@@ -58,36 +61,54 @@ export const TransTab: React.FC = () => {
     [year, month, data.settings.monthlyStartDay]
   );
 
+  const query = fold(searchQuery.trim());
+  // The calendar and the year table show one period only
+  const isAllTime = searchOpen && searchesAllTime && query !== '' && subTab !== 'calendar' && subTab !== 'monthly';
+
+  /** What the lists show: the selected month, or all matches of a search in all time. */
   const monthTransactions = useMemo(() => {
-    const q = searchQuery.trim().toLowerCase();
     const isInMonth = isInDays(start, end);
     return data.transactions
       .filter((tx) => {
-        if (!isInMonth(tx.date)) return false;
+        if (!isAllTime && !isInMonth(tx.date)) return false;
         if (filterType !== 'all' && tx.type !== filterType) return false;
         if (filterAccountId !== 'all' && tx.accountId !== filterAccountId && tx.toAccountId !== filterAccountId) {
           return false;
         }
-        if (q) {
-          const cat = tx.categoryId ? catMap.get(tx.categoryId)?.name ?? '' : '';
-          const acc = accMap.get(tx.accountId)?.name ?? '';
-          const hay = `${tx.note} ${tx.description} ${cat} ${acc} ${tx.tags.join(' ')}`.toLowerCase();
-          if (!hay.includes(q)) return false;
+        if (query) {
+          const names = [
+            catMap.get(tx.categoryId ?? '')?.name,
+            catMap.get(tx.subcategoryId ?? '')?.name,
+            accMap.get(tx.accountId)?.name,
+            accMap.get(tx.toAccountId ?? '')?.name,
+          ];
+          const text = [tx.note, tx.description, ...names, ...tx.tags].filter(Boolean).join(' ');
+          if (!fold(text).includes(query)) return false;
         }
         return true;
       })
       .sort((a, b) => b.date.localeCompare(a.date));
-  }, [data.transactions, start, end, filterType, filterAccountId, searchQuery, catMap, accMap]);
+  }, [data.transactions, start, end, filterType, filterAccountId, query, isAllTime, catMap, accMap]);
+
+  /** The fee of a transfer belongs to its source account, so it does not count when only the target is shown. */
+  const flowOf = useCallback(
+    (tx: Transaction) =>
+      filterAccountId !== 'all' && tx.accountId !== filterAccountId ? { income: 0, expense: 0 } : getFlow(tx),
+    [filterAccountId]
+  );
 
   const monthTotals = useMemo(() => {
     let income = 0;
     let expense = 0;
+    let fees = 0;
     for (const tx of monthTransactions) {
-      if (tx.type === 'income') income += tx.mainAmount;
-      else if (tx.type === 'expense') expense += tx.mainAmount;
+      const flow = flowOf(tx);
+      income += flow.income;
+      expense += flow.expense;
+      if (tx.type === 'transfer') fees += flow.expense;
     }
-    return { income: round2(income), expense: round2(expense), total: round2(income - expense) };
-  }, [monthTransactions]);
+    return { income: round2(income), expense: round2(expense), fees: round2(fees), total: round2(income - expense) };
+  }, [monthTransactions, flowOf]);
 
   // Group by date YYYY-MM-DD for Daily view
   const groupedByDay = useMemo(() => {
@@ -95,13 +116,14 @@ export const TransTab: React.FC = () => {
     for (const tx of monthTransactions) {
       const key = toDayKey(tx.date);
       const entry = map.get(key) ?? { dayIncome: 0, dayExpense: 0, items: [] };
-      if (tx.type === 'income') entry.dayIncome += tx.mainAmount;
-      else if (tx.type === 'expense') entry.dayExpense += tx.mainAmount;
+      const flow = flowOf(tx);
+      entry.dayIncome += flow.income;
+      entry.dayExpense += flow.expense;
       entry.items.push(tx);
       map.set(key, entry);
     }
     return Array.from(map.entries()).sort((a, b) => b[0].localeCompare(a[0]));
-  }, [monthTransactions]);
+  }, [monthTransactions, flowOf]);
 
   // Annual 12-month breakdown for Monthly sub-tab
   const yearlyMonths = useMemo(() => {
@@ -113,8 +135,9 @@ export const TransTab: React.FC = () => {
     for (const tx of data.transactions) {
       const fin = getFinancialMonthOf(new Date(`${toDayKey(tx.date)}T12:00:00`), data.settings.monthlyStartDay);
       if (fin.year !== year) continue;
-      if (tx.type === 'income') rows[fin.month].income += tx.mainAmount;
-      else if (tx.type === 'expense') rows[fin.month].expense += tx.mainAmount;
+      const flow = getFlow(tx);
+      rows[fin.month].income += flow.income;
+      rows[fin.month].expense += flow.expense;
     }
     return rows;
   }, [data.transactions, year, data.settings.monthlyStartDay]);
@@ -142,12 +165,13 @@ export const TransTab: React.FC = () => {
     for (const tx of monthTransactions) {
       const key = toDayKey(tx.date);
       const cur = map.get(key) ?? { income: 0, expense: 0 };
-      if (tx.type === 'income') cur.income += tx.mainAmount;
-      else if (tx.type === 'expense') cur.expense += tx.mainAmount;
+      const flow = flowOf(tx);
+      cur.income += flow.income;
+      cur.expense += flow.expense;
       map.set(key, cur);
     }
     return map;
-  }, [monthTransactions]);
+  }, [monthTransactions, flowOf]);
 
   const shiftMonth = (delta: number) => {
     const d = new Date(year, month + delta, 1);
@@ -155,6 +179,10 @@ export const TransTab: React.FC = () => {
     setMonth(d.getMonth());
     setSelectedCalendarDay(null);
   };
+
+  /** The year table shows a whole year, so there the arrows move by one. */
+  const step = subTab === 'monthly' ? 12 : 1;
+  const periodTitle = isAllTime ? t('allTime') : subTab === 'monthly' ? String(year) : formatMonthTitle(year, month, lang);
 
   const renderTxRow = (tx: Transaction) => {
     const cat = tx.categoryId ? catMap.get(tx.categoryId) : undefined;
@@ -164,9 +192,9 @@ export const TransTab: React.FC = () => {
 
     const amountColor =
       tx.type === 'income'
-        ? 'text-[#4a90e2]'
+        ? 'text-income'
         : tx.type === 'expense'
-          ? 'text-[#ef5350]'
+          ? 'text-expense'
           : 'text-primary';
 
     const instBadge =
@@ -182,7 +210,7 @@ export const TransTab: React.FC = () => {
       >
         {/* Left Category */}
         <div className="w-24 sm:w-28 shrink-0 flex items-center gap-1.5 min-w-0">
-          <span className="text-base shrink-0">{cat?.icon ?? '🔁'}</span>
+          <span className="text-base shrink-0">{cat?.icon ?? (tx.type === 'transfer' ? '🔁' : '📌')}</span>
           <div className="min-w-0">
             <div className="text-xs text-secondary truncate">
               {tx.type === 'transfer' ? t('transfer') : cat?.name ?? ''}
@@ -195,7 +223,7 @@ export const TransTab: React.FC = () => {
         <div className="flex-1 min-w-0">
           <div className="flex items-center gap-1.5 min-w-0">
             {tx.isImportant && (
-              <span className="px-1 rounded bg-[#ef5350]/20 text-[#ef5350] text-[10px] font-bold shrink-0">
+              <span className="px-1 rounded bg-expense/20 text-expense text-[10px] font-bold shrink-0">
                 !
               </span>
             )}
@@ -211,7 +239,7 @@ export const TransTab: React.FC = () => {
               {toAcc ? ` → ${toAcc.name}` : ''}
             </span>
             {tx.tags.length > 0 && (
-              <span className="text-[#4a90e2] truncate">
+              <span className="text-income truncate">
                 {tx.tags.map((tg) => `#${tg}`).join(' ')}
               </span>
             )}
@@ -226,6 +254,11 @@ export const TransTab: React.FC = () => {
           {tx.currency !== data.settings.mainCurrency && (
             <div className="text-[10px] text-muted">
               {formatMoney(tx.amount, tx.currency, data.settings.subCurrencies)}
+            </div>
+          )}
+          {tx.type === 'transfer' && tx.feeAmount > 0 && (
+            <div className="text-[10px] text-muted">
+              + {formatMoney(tx.feeAmount, data.settings.mainCurrency, data.settings.subCurrencies)} {t('fees')}
             </div>
           )}
         </div>
@@ -244,7 +277,7 @@ export const TransTab: React.FC = () => {
             aria-expanded={searchOpen}
             onClick={() => setSearchOpen((v) => !v)}
             className={`p-1.5 rounded-lg hover:bg-tint-strong cursor-pointer ${
-              searchOpen ? 'text-[#ef5350]' : 'text-secondary'
+              searchOpen ? 'text-expense' : 'text-secondary'
             }`}
           >
             <Search className="w-5 h-5" />
@@ -266,7 +299,7 @@ export const TransTab: React.FC = () => {
               onClick={() => setFilterOpen((v) => !v)}
               className={`p-1.5 rounded-lg hover:bg-tint-strong cursor-pointer ${
                 filterType !== 'all' || filterAccountId !== 'all'
-                  ? 'text-[#ef5350]'
+                  ? 'text-expense'
                   : 'text-secondary'
               }`}
             >
@@ -297,6 +330,16 @@ export const TransTab: React.FC = () => {
                 <X className="w-4 h-4" />
               </button>
             )}
+            <button
+              type="button"
+              aria-pressed={searchesAllTime}
+              onClick={() => setSearchesAllTime((v) => !v)}
+              className={`shrink-0 px-2 py-0.5 rounded-full border text-xs cursor-pointer ${
+                searchesAllTime ? 'border-expense bg-expense/15 text-expense' : 'border-line-strong text-secondary'
+              }`}
+            >
+              {t('allTime')}
+            </button>
           </div>
         )}
 
@@ -310,7 +353,7 @@ export const TransTab: React.FC = () => {
                 onClick={() => setFilterType(ft)}
                 className={`px-2.5 py-1 rounded-full border cursor-pointer ${
                   filterType === ft
-                    ? 'border-[#ef5350] bg-[#ef5350]/15 text-[#ef5350]'
+                    ? 'border-expense bg-expense/15 text-expense'
                     : 'border-line-strong text-secondary'
                 }`}
               >
@@ -337,19 +380,19 @@ export const TransTab: React.FC = () => {
           <button
             type="button"
             aria-label={t('previous')}
-            onClick={() => shiftMonth(-1)}
-            className="p-1.5 rounded-lg hover:bg-tint-strong text-secondary cursor-pointer"
+            disabled={isAllTime}
+            onClick={() => shiftMonth(-step)}
+            className="p-1.5 rounded-lg hover:bg-tint-strong text-secondary cursor-pointer disabled:opacity-30"
           >
             <ChevronLeft className="w-5 h-5" />
           </button>
-          <span className="text-sm font-medium capitalize">
-            {subTab === 'monthly' ? year : formatMonthTitle(year, month, lang)}
-          </span>
+          <span className="text-sm font-medium capitalize">{periodTitle}</span>
           <button
             type="button"
             aria-label={t('next')}
-            onClick={() => shiftMonth(1)}
-            className="p-1.5 rounded-lg hover:bg-tint-strong text-secondary cursor-pointer"
+            disabled={isAllTime}
+            onClick={() => shiftMonth(step)}
+            className="p-1.5 rounded-lg hover:bg-tint-strong text-secondary cursor-pointer disabled:opacity-30"
           >
             <ChevronRight className="w-5 h-5" />
           </button>
@@ -372,7 +415,7 @@ export const TransTab: React.FC = () => {
               onClick={() => setSubTab(id)}
               className={`py-2 text-center border-b-2 transition cursor-pointer ${
                 subTab === id
-                  ? 'border-[#ef5350] text-primary'
+                  ? 'border-expense text-primary'
                   : 'border-transparent text-muted hover:text-secondary'
               }`}
             >
@@ -386,13 +429,13 @@ export const TransTab: React.FC = () => {
       <div className="grid grid-cols-3 text-center py-2 surface-bg border-b subtle-border text-xs">
         <div>
           <div className="text-muted">{t('income')}</div>
-          <div className="text-[#4a90e2] font-semibold mt-0.5">
+          <div className="text-income font-semibold mt-0.5">
             {formatMoney(monthTotals.income, data.settings.mainCurrency, data.settings.subCurrencies, false)}
           </div>
         </div>
         <div>
           <div className="text-muted">{t('expShort')}</div>
-          <div className="text-[#ef5350] font-semibold mt-0.5">
+          <div className="text-expense font-semibold mt-0.5">
             {formatMoney(monthTotals.expense, data.settings.mainCurrency, data.settings.subCurrencies, false)}
           </div>
         </div>
@@ -405,7 +448,7 @@ export const TransTab: React.FC = () => {
       </div>
 
       {/* Main Content */}
-      <div className="flex-1 overflow-y-auto pb-[calc(6rem+env(safe-area-inset-bottom))]">
+      <div className="flex-1 overflow-y-auto pb-[calc(9rem+env(safe-area-inset-bottom))] md:pb-24">
         {subTab === 'daily' && (
           <div className="divide-y divide-line">
             {groupedByDay.length === 0 ? (
@@ -421,12 +464,17 @@ export const TransTab: React.FC = () => {
                         <span className="px-1.5 py-0.5 rounded bg-tint-strong text-[11px] text-secondary">
                           {weekday}
                         </span>
+                        {isAllTime && (
+                          <span className="text-xs text-secondary capitalize">
+                            {formatMonthTitle(Number(dayKey.slice(0, 4)), Number(dayKey.slice(5, 7)) - 1, lang)}
+                          </span>
+                        )}
                       </div>
                       <div className="flex items-center gap-6 text-xs font-medium">
-                        <span className="text-[#4a90e2]">
+                        <span className="text-income">
                           {formatMoney(group.dayIncome, data.settings.mainCurrency, data.settings.subCurrencies)}
                         </span>
-                        <span className="text-[#ef5350]">
+                        <span className="text-expense">
                           {formatMoney(group.dayExpense, data.settings.mainCurrency, data.settings.subCurrencies)}
                         </span>
                       </div>
@@ -466,19 +514,19 @@ export const TransTab: React.FC = () => {
                     }}
                     className={`h-16 p-1 rounded-lg border text-left flex flex-col justify-between cursor-pointer transition ${
                       isSelected
-                        ? 'border-[#ef5350] bg-[#ef5350]/10'
+                        ? 'border-expense bg-expense/10'
                         : 'border-line-strong surface-bg hover:bg-tint'
                     }`}
                   >
                     <span className="text-[11px] font-semibold text-secondary">{cell.label}</span>
                     <div className="text-[9px] leading-tight truncate space-y-0.5">
                       {totals && totals.income > 0 && (
-                        <div className="text-[#4a90e2] truncate">
+                        <div className="text-income truncate">
                           +{totals.income.toLocaleString('tr-TR', { maximumFractionDigits: 0 })}
                         </div>
                       )}
                       {totals && totals.expense > 0 && (
-                        <div className="text-[#ef5350] truncate">
+                        <div className="text-expense truncate">
                           -{totals.expense.toLocaleString('tr-TR', { maximumFractionDigits: 0 })}
                         </div>
                       )}
@@ -498,7 +546,7 @@ export const TransTab: React.FC = () => {
                       setPrefillDate(selectedCalendarDay);
                       setCreatingTx(true);
                     }}
-                    className="text-[#ef5350] font-medium cursor-pointer"
+                    className="text-expense font-medium cursor-pointer"
                   >
                     + {t('add')}
                   </button>
@@ -527,16 +575,16 @@ export const TransTab: React.FC = () => {
                     setSubTab('daily');
                   }}
                   className={`w-full flex items-center justify-between px-4 py-3 text-sm hover:bg-tint cursor-pointer ${
-                    isActive ? 'bg-[#ef5350]/5' : ''
+                    isActive ? 'bg-expense/5' : ''
                   }`}
                 >
                   <span className="font-medium capitalize w-24 text-left">
                     {formatMonthTitle(year, row.monthIdx, lang)}
                   </span>
-                  <span className="text-[#4a90e2] text-xs">
+                  <span className="text-income text-xs">
                     {formatMoney(row.income, data.settings.mainCurrency, data.settings.subCurrencies)}
                   </span>
-                  <span className="text-[#ef5350] text-xs">
+                  <span className="text-expense text-xs">
                     {formatMoney(row.expense, data.settings.mainCurrency, data.settings.subCurrencies)}
                   </span>
                   <span className="text-primary text-xs font-semibold">
@@ -552,20 +600,26 @@ export const TransTab: React.FC = () => {
           <div className="p-4 space-y-4">
             <div className="surface-bg rounded-2xl p-4 border subtle-border space-y-3">
               <div className="text-xs font-semibold uppercase tracking-wider text-muted">
-                {formatMonthTitle(year, month, lang)} — {t('summary')}
+                {periodTitle} — {t('summary')}
               </div>
               <div className="flex justify-between text-sm">
                 <span className="text-secondary">{t('income')}</span>
-                <span className="text-[#4a90e2] font-semibold">
+                <span className="text-income font-semibold">
                   {formatMoney(monthTotals.income, data.settings.mainCurrency, data.settings.subCurrencies)}
                 </span>
               </div>
               <div className="flex justify-between text-sm">
                 <span className="text-secondary">{t('expense')}</span>
-                <span className="text-[#ef5350] font-semibold">
+                <span className="text-expense font-semibold">
                   {formatMoney(monthTotals.expense, data.settings.mainCurrency, data.settings.subCurrencies)}
                 </span>
               </div>
+              {monthTotals.fees > 0 && (
+                <div className="flex justify-between text-xs text-muted">
+                  <span>{t('transferFeesIncluded')}</span>
+                  <span>{formatMoney(monthTotals.fees, data.settings.mainCurrency, data.settings.subCurrencies)}</span>
+                </div>
+              )}
               <div className="flex justify-between text-sm pt-2 border-t subtle-border">
                 <span className="font-medium">{t('total')}</span>
                 <span className="font-bold">
@@ -579,21 +633,18 @@ export const TransTab: React.FC = () => {
                 {t('accountsTitle')}
               </div>
               {data.accounts.map((acc) => {
-                const spent = monthTransactions
-                  .filter((tx) => tx.accountId === acc.id && tx.type === 'expense')
-                  .reduce((s, tx) => s + tx.mainAmount, 0);
-                const inc = monthTransactions
-                  .filter((tx) => tx.accountId === acc.id && tx.type === 'income')
-                  .reduce((s, tx) => s + tx.mainAmount, 0);
+                const flows = monthTransactions.filter((tx) => tx.accountId === acc.id).map(getFlow);
+                const spent = flows.reduce((s, flow) => s + flow.expense, 0);
+                const inc = flows.reduce((s, flow) => s + flow.income, 0);
                 if (spent === 0 && inc === 0) return null;
                 return (
                   <div key={acc.id} className="flex items-center justify-between text-sm py-1">
                     <span>{acc.name}</span>
                     <div className="flex gap-4 text-xs">
-                      <span className="text-[#4a90e2]">
+                      <span className="text-income">
                         +{formatMoney(inc, data.settings.mainCurrency, data.settings.subCurrencies)}
                       </span>
-                      <span className="text-[#ef5350]">
+                      <span className="text-expense">
                         -{formatMoney(spent, data.settings.mainCurrency, data.settings.subCurrencies)}
                       </span>
                     </div>
@@ -619,7 +670,7 @@ export const TransTab: React.FC = () => {
                   >
                     <div className="flex items-center justify-between text-xs text-muted">
                       <span>{toDayKey(tx.date)}</span>
-                      <span className={tx.type === 'income' ? 'text-[#4a90e2]' : 'text-[#ef5350]'}>
+                      <span className={tx.type === 'income' ? 'text-income' : 'text-expense'}>
                         {formatMoney(tx.mainAmount, data.settings.mainCurrency, data.settings.subCurrencies)}
                       </span>
                     </div>
@@ -643,7 +694,7 @@ export const TransTab: React.FC = () => {
           setPrefillDate(undefined);
           setCreatingTx(true);
         }}
-        className="absolute bottom-[calc(5rem+env(safe-area-inset-bottom))] right-5 md:bottom-6 sm:right-6 w-14 h-14 rounded-full bg-[#ef5350] hover:bg-[#e53935] text-white shadow-xl flex items-center justify-center active:scale-95 transition z-30 cursor-pointer"
+        className="absolute bottom-[calc(5rem+env(safe-area-inset-bottom))] right-5 md:bottom-6 sm:right-6 w-14 h-14 rounded-full bg-expense-fill hover:opacity-90 text-white shadow-xl flex items-center justify-center active:scale-95 transition z-30 cursor-pointer"
         aria-label={t('addTransaction')}
       >
         <Plus className="w-7 h-7" />

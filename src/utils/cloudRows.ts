@@ -5,6 +5,7 @@ import type {
   Bookmark,
   Budget,
   Category,
+  Goal,
   RepeatRule,
   Tag,
   Transaction,
@@ -57,7 +58,8 @@ export function readSnapshot({ settings: settingsRow, rows }: CloudState): AppDa
   if (!settingsRow && rows.accounts.length === 0) return null;
 
   const s = settingsRow as RowOf<UserSettings> | null;
-  const rowsOf = <T>(table: string) => rows[table] as Array<RowOf<T>>;
+  // A Worker from before a new table does not send it
+  const rowsOf = <T>(table: string) => (rows[table] ?? []) as Array<RowOf<T>>;
   const bySortOrder = (a: { sort_order: number }, b: { sort_order: number }) => a.sort_order - b.sort_order;
   const byNewest = (a: { date: string }, b: { date: string }) => (a.date < b.date ? 1 : a.date > b.date ? -1 : 0);
 
@@ -74,6 +76,8 @@ export function readSnapshot({ settings: settingsRow, rows }: CloudState): AppDa
         alarmEnabled: Boolean(s.alarm_enabled),
         alarmTime: s.alarm_time,
         copyPasteEnabled: Boolean(s.copy_paste_enabled),
+        autoRates: typeof s.auto_rates === 'number' ? Boolean(s.auto_rates) : null,
+        ratesDate: s.rates_date ?? null,
       }
     : {
         language: 'tr',
@@ -135,6 +139,8 @@ export function readSnapshot({ settings: settingsRow, rows }: CloudState): AppDa
     exchangeRate: r.exchange_rate,
     mainAmount: r.main_amount,
     feeAmount: r.fee_amount,
+    accountAmount: r.account_amount,
+    toAmount: r.to_amount,
     accountId: r.account_id,
     toAccountId: r.to_account_id,
     categoryId: r.category_id,
@@ -187,6 +193,16 @@ export function readSnapshot({ settings: settingsRow, rows }: CloudState): AppDa
     };
   });
 
+  const goals: Goal[] = rowsOf<Goal>('goals').sort(bySortOrder).map((r) => ({
+    id: r.id,
+    name: r.name,
+    targetAmount: r.target_amount,
+    savedAmount: r.saved_amount,
+    targetDate: r.target_date,
+    accountId: r.account_id,
+    sortOrder: r.sort_order,
+  }));
+
   return {
     version: 1,
     settings,
@@ -198,6 +214,7 @@ export function readSnapshot({ settings: settingsRow, rows }: CloudState): AppDa
     bookmarks,
     budgets,
     repeatRules,
+    goals,
   };
 }
 
@@ -214,6 +231,8 @@ export function toSettingsRow(s: UserSettings): object {
     alarm_enabled: s.alarmEnabled ?? false,
     alarm_time: s.alarmTime ?? '21:00',
     copy_paste_enabled: s.copyPasteEnabled ?? true,
+    auto_rates: s.autoRates ?? null,
+    rates_date: s.ratesDate ?? null,
   };
 }
 
@@ -287,6 +306,8 @@ export const CLOUD_TABLES: { [T in SyncTable]: { name: string; toRow: (row: AppD
       exchange_rate: t.exchangeRate,
       main_amount: t.mainAmount,
       fee_amount: t.feeAmount ?? 0,
+      account_amount: t.accountAmount ?? null,
+      to_amount: t.toAmount ?? null,
       account_id: t.accountId,
       to_account_id: t.toAccountId ?? null,
       category_id: t.categoryId ?? null,
@@ -327,6 +348,18 @@ export const CLOUD_TABLES: { [T in SyncTable]: { name: string; toRow: (row: AppD
       category_id: b.categoryId ?? null,
       period: b.period,
       amount: b.amount,
+    }),
+  },
+  goals: {
+    name: 'goals',
+    toRow: (g: Goal) => ({
+      id: g.id,
+      name: g.name,
+      target_amount: g.targetAmount,
+      saved_amount: g.savedAmount,
+      target_date: g.targetDate ?? null,
+      account_id: g.accountId ?? null,
+      sort_order: g.sortOrder,
     }),
   },
 };

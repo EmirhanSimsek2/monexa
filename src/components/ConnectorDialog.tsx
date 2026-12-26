@@ -73,7 +73,7 @@ export const ConnectorDialog: React.FC<{ onClose: () => void }> = ({ onClose }) 
       </div>
 
       {error && (
-        <p role="alert" className="text-sm text-[#ef5350]">
+        <p role="alert" className="text-sm text-expense">
           {t(error)}
         </p>
       )}
@@ -87,7 +87,7 @@ export const ConnectorDialog: React.FC<{ onClose: () => void }> = ({ onClose }) 
               <label
                 key={level}
                 className={`block p-3 rounded-xl border cursor-pointer has-[:focus-visible]:outline-2 ${
-                  state.level === level ? 'border-[#ef5350] bg-[#ef5350]/10' : 'elevated-bg subtle-border'
+                  state.level === level ? 'border-expense bg-expense/10' : 'elevated-bg subtle-border'
                 }`}
               >
                 <input
@@ -127,7 +127,7 @@ export const ConnectorDialog: React.FC<{ onClose: () => void }> = ({ onClose }) 
                 type="button"
                 disabled={busy}
                 onClick={() => void run(disconnectClaude)}
-                className="w-full py-2.5 rounded-xl border border-[#ef5350]/40 text-sm font-medium text-[#ef5350] cursor-pointer disabled:opacity-50"
+                className="w-full py-2.5 rounded-xl border border-expense/40 text-sm font-medium text-expense cursor-pointer disabled:opacity-50"
               >
                 {t('connectorDisconnect')}
               </button>

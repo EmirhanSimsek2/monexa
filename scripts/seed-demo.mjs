@@ -64,7 +64,9 @@ function add(type, date, amount, account_id, note, extra = {}) {
     main_amount: Math.round(amount * exchange_rate * 100) / 100, fee_amount: 0, account_id, to_account_id: null,
     category_id: null, subcategory_id: null, note, is_important: 0, description: '', photo_url: null, tags: '[]',
     installment_group_id: null, installment_index: null, installment_total: null, repeat_rule_id: null,
-    created_at: now.toISOString(), ...extra,
+    created_at: now.toISOString(),
+    // Every account is in TRY, so a new rate must not change what an entry in USD moved
+    account_amount: currency === 'TRY' ? null : Math.round(amount * exchange_rate * 100) / 100, to_amount: null, ...extra,
   });
 }
 
@@ -93,11 +95,14 @@ for (let i = 0; i < 6; i++) {
   });
 }
 
+const goalDate = dayOf(-8, 1).toISOString().slice(0, 10);
+
 const tables = {
   user_settings: [{
     id: 1, language: 'en', theme: 'dark', accent_color: '#ef5350', main_currency: 'TRY',
     sub_currencies: JSON.stringify([{ code: 'USD', symbol: '$', rateToMain: USD_RATE }]), monthly_start_day: 1, carry_over: 0,
     passcode_hash: null, alarm_enabled: 0, alarm_time: '21:00', copy_paste_enabled: 1,
+    auto_rates: 0, rates_date: null, // the same numbers on every day, and no request to the outside
   }],
   account_groups: groups,
   accounts,
@@ -113,6 +118,10 @@ const tables = {
     { id: 'bu-food', category_id: 'c-food', period: 'monthly', amount: 9000 },
     { id: 'bu-coffee', category_id: 'c-coffee', period: 'monthly', amount: 1200 },
     { id: 'bu-fixed', category_id: 'c-fixed', period: 'monthly', amount: 18500 },
+  ],
+  goals: [
+    { id: 'go-1', name: 'Emergency fund', target_amount: 120000, saved_amount: 0, target_date: null, account_id: 'a-savings', sort_order: 0 },
+    { id: 'go-2', name: 'Summer holiday', target_amount: 40000, saved_amount: 12500, target_date: goalDate, account_id: null, sort_order: 1 },
   ],
 };
 

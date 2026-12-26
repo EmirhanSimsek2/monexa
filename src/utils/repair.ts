@@ -1,5 +1,5 @@
 import type { Account, AppDataSnapshot, Budget, Transaction } from '../types/finance';
-import { SYNC_TABLES, type SyncTable } from './sync';
+import { SYNC_TABLES, isSyncBase, type SyncBase, type SyncTable } from './sync';
 
 export function isValidDate(value: unknown): value is string {
   return typeof value === 'string' && !Number.isNaN(new Date(value).getTime());
@@ -17,6 +17,21 @@ export function fillMissingLists(data: AppDataSnapshot): { data: AppDataSnapshot
   const missing = SYNC_TABLES.filter((table) => !Array.isArray(data[table]));
   if (!missing.length) return { data, missing };
   return { data: { ...data, ...Object.fromEntries(missing.map((table) => [table, []])) }, missing };
+}
+
+/**
+ * Data saved on this device with its sync base. The base is null when it does not fit: with its old base, a list that
+ * was lost here would look deleted and be removed from the cloud. A list that both lack is new in this version.
+ */
+export function readSavedData(saved: AppDataSnapshot, sync: unknown): { data: AppDataSnapshot; base: SyncBase | null } {
+  const { data, missing } = fillMissingLists(saved);
+  const rows = (sync as Partial<SyncBase> | null | undefined)?.rows;
+  if (!rows || missing.some((table) => rows[table])) return { data, base: null };
+  const base = {
+    ...(sync as SyncBase),
+    rows: { ...Object.fromEntries(missing.map((table) => [table, {}])), ...rows },
+  };
+  return { data, base: isSyncBase(base) ? base : null };
 }
 
 /** Same array when no row changed, so unchanged data keeps its identity. */

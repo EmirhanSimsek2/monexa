@@ -58,6 +58,7 @@ const SYNCED: AppDataSnapshot = {
     { id: 'overall', categoryId: null, period: 'monthly', amount: 100 },
     { id: 'food-budget', categoryId: 'food', period: 'monthly', amount: 50 },
   ],
+  goals: [{ id: 'trip', name: 'Trip', targetAmount: 1000, savedAmount: 0, accountId: 'bank', sortOrder: 0 }],
 };
 const BASE = buildBase('owner', SYNCED, 7);
 
@@ -165,6 +166,64 @@ describe('findConflicts', () => {
     expect(keys(withTheme('light'), withTheme('light'))).toEqual([]);
   });
 
+  it('does not ask about the rates of a day that two devices fetched', () => {
+    const withRate = (rateToMain: number, ratesDate: string | null, theme: 'dark' | 'light' = 'dark') => ({
+      ...SYNCED,
+      settings: { ...SYNCED.settings, theme, ratesDate, subCurrencies: [{ code: 'USD', symbol: '$', rateToMain }] },
+    });
+    expect(keys(withRate(50, '2026-12-25'), withRate(51, '2026-12-25'))).toEqual([]);
+    expect(keys(withRate(50, '2026-12-25'), withRate(51, '2026-12-25', 'light'))).toEqual(['settings']);
+    expect(keys(withRate(50, null), withRate(51, null))).toEqual(['settings']);
+  });
+
+  describe('when the cloud got the rates of a new day', () => {
+    const usd = (rateToMain: number) => [{ code: 'USD', symbol: '$', rateToMain }];
+    const withSettings = (fields: Partial<AppDataSnapshot['settings']>): AppDataSnapshot => ({
+      ...SYNCED,
+      settings: { ...SYNCED.settings, subCurrencies: usd(50), ratesDate: '2026-12-24', ...fields },
+    });
+    const base = buildBase('owner', withSettings({}), 7);
+    const today = { subCurrencies: usd(51), ratesDate: '2026-12-25' };
+    const merge = (cloud: AppDataSnapshot, local: AppDataSnapshot) => {
+      expect(findConflicts(cloud, local, base)).toEqual([]);
+      return mergeLocalChanges(cloud, local, base).settings;
+    };
+
+    it('keeps a setting that was changed here together with the new rates', () => {
+      expect(merge(withSettings(today), withSettings({ theme: 'light' }))).toEqual(
+        withSettings({ ...today, theme: 'light' }).settings
+      );
+    });
+
+    it('keeps a setting of the cloud when only the rates changed here', () => {
+      const cloud = withSettings({ mainCurrency: 'EUR', subCurrencies: usd(0.9) });
+      expect(merge(cloud, withSettings(today))).toEqual(cloud.settings);
+      expect(merge(withSettings({ theme: 'light' }), withSettings(today))).toMatchObject({ ...today, theme: 'light' });
+    });
+
+    it('keeps a rate that was typed on one side, also on the same day', () => {
+      const typed = withSettings({ subCurrencies: usd(45) });
+      const light = withSettings({ theme: 'light' });
+      const both = withSettings({ theme: 'light', subCurrencies: usd(45) }).settings;
+      expect(merge(light, typed)).toEqual(both);
+      expect(merge(typed, light)).toEqual(both);
+      expect(findConflicts(typed, withSettings({ subCurrencies: usd(46) }), base)).toHaveLength(1);
+    });
+
+    it('asks about rates typed by hand, and when both sides changed something else', () => {
+      const typed = { autoRates: false } as const;
+      const both = [withSettings({ ...typed, subCurrencies: usd(45) }), withSettings({ ...typed, subCurrencies: usd(46) })];
+      expect(findConflicts(both[0], both[1], base).map((c) => c.key)).toEqual(['settings']);
+      const other = [withSettings({ ...today, theme: 'light' }), withSettings({ monthlyStartDay: 5 })];
+      expect(findConflicts(other[0], other[1], base).map((c) => c.key)).toEqual(['settings']);
+    });
+
+    it('still asks with a base from before the daily rates', () => {
+      const { settingsParts: _, ...old } = base;
+      expect(findConflicts(withSettings(today), withSettings({ theme: 'light' }), old)).toHaveLength(1);
+    });
+  });
+
   it.each([
     ['different rows', edit('t1', { amount: 20 }), edit('t2', { amount: 20 })],
     ['the same change', edit('t1', { amount: 20 }), edit('t1', { amount: 20 })],
@@ -266,5 +325,16 @@ describe('mustHoldDeletes', () => {
   it('does not hold them for a skipped entry that was never in the cloud', () => {
     const diff = diffSnapshot(BASE, add(tx('orphan', { accountId: 'gone' })));
     expect(mustHoldDeletes(BASE, diff, none)).toBe(false);
+  });
+});
+
+describe('goals', () => {
+  it('are sent without an account that is gone, and merged like other rows', () => {
+    const [goal] = SYNCED.goals;
+    expect(diffSnapshot(BASE, removeBank()).upserts.goals).toEqual([{ ...goal, accountId: null }]);
+    const cloud = { ...SYNCED, goals: [goal, { ...goal, id: 'cloud' }] };
+    const local = { ...SYNCED, goals: [{ ...goal, savedAmount: 5 }, { ...goal, id: 'local' }] };
+    expect(ids(mergeLocalChanges(cloud, local, BASE).goals)).toEqual(['cloud', 'local', 'trip']);
+    expect(mergeLocalChanges(cloud, local, BASE).goals.find((g) => g.id === 'trip')?.savedAmount).toBe(5);
   });
 });

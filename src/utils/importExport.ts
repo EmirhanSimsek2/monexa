@@ -1,10 +1,17 @@
 import type { Account, AppDataSnapshot, Category, Transaction, TransactionType } from '../types/finance';
 import { nameKey } from '../i18n/defaultNames';
 import { translations } from '../i18n/translations';
-import { CURRENCY_SYMBOLS, normalizeCurrency, round2, toDayKey, uid } from './format';
+import { getFeeInTxCurrency } from './accounting';
+import { CURRENCY_SYMBOLS, evaluateCalculatorExpr, normalizeCurrency, round2, toDayKey, uid } from './format';
+
+/** The backup file. Without the PIN hash: four digits can be guessed from it, and a restore never uses it. */
+export function toBackupText(snapshot: AppDataSnapshot): string {
+  const { passcodeHash: _, ...settings } = snapshot.settings;
+  return JSON.stringify({ ...snapshot, settings }, null, 2);
+}
 
 export function exportJsonBackup(snapshot: AppDataSnapshot): void {
-  const blob = new Blob([JSON.stringify(snapshot, null, 2)], { type: 'application/json' });
+  const blob = new Blob([toBackupText(snapshot)], { type: 'application/json' });
   const url = URL.createObjectURL(blob);
   const a = document.createElement('a');
   a.href = url;
@@ -26,6 +33,7 @@ const HEADERS = {
     description: 'Description',
     currency: 'Currency',
     toAccount: 'ToAccount',
+    fee: 'Fees',
     tags: 'Tags',
     transferOut: 'Transfer-Out',
     sheet: 'Transactions',
@@ -41,14 +49,15 @@ const HEADERS = {
     description: 'Açıklama',
     currency: 'Para Birimi',
     toAccount: 'Hedef Hesap',
+    fee: 'Masraf',
     tags: 'Etiket',
     transferOut: 'Transfer',
     sheet: 'İşlemler',
   },
 };
 
-export async function exportSpreadsheet(snapshot: AppDataSnapshot, format: 'xlsx' | 'csv' = 'xlsx'): Promise<void> {
-  const XLSX = await import('xlsx'); // large, so it is loaded only when a spreadsheet is used
+/** One row per entry, with the headers of the app language. */
+export function toSpreadsheetRows(snapshot: AppDataSnapshot): Array<Record<string, string | number>> {
   const accMap = new Map(snapshot.accounts.map((a) => [a.id, a.name]));
   const catMap = new Map(snapshot.categories.map((c) => [c.id, c.name]));
 
@@ -56,7 +65,7 @@ export async function exportSpreadsheet(snapshot: AppDataSnapshot, format: 'xlsx
   const text = translations[language];
   const head = HEADERS[language];
 
-  const rows = snapshot.transactions.map((t) => ({
+  return snapshot.transactions.map((t) => ({
     [head.date]: toDayKey(t.date),
     [head.account]: accMap.get(t.accountId) ?? '',
     [head.category]: t.type === 'transfer' ? text.transfer : catMap.get(t.categoryId ?? '') ?? '',
@@ -67,12 +76,16 @@ export async function exportSpreadsheet(snapshot: AppDataSnapshot, format: 'xlsx
     [head.description]: t.description,
     [head.currency]: t.currency,
     [head.toAccount]: t.toAccountId ? accMap.get(t.toAccountId) ?? '' : '',
+    [head.fee]: t.type === 'transfer' && t.feeAmount ? getFeeInTxCurrency(t, snapshot.settings) : '',
     [head.tags]: t.tags.join(', '),
   }));
+}
 
-  const ws = XLSX.utils.json_to_sheet(rows);
+export async function exportSpreadsheet(snapshot: AppDataSnapshot, format: 'xlsx' | 'csv' = 'xlsx'): Promise<void> {
+  const XLSX = await import('xlsx'); // large, so it is loaded only when a spreadsheet is used
+  const ws = XLSX.utils.json_to_sheet(toSpreadsheetRows(snapshot));
   const wb = XLSX.utils.book_new();
-  XLSX.utils.book_append_sheet(wb, ws, head.sheet);
+  XLSX.utils.book_append_sheet(wb, ws, HEADERS[snapshot.settings.language].sheet);
 
   const filename = `monexa-export-${new Date().toISOString().slice(0, 10)}.${format}`;
   XLSX.writeFile(wb, filename, { bookType: format });
@@ -88,10 +101,12 @@ export interface ParsedImportResult {
   duplicates: number;
   /** Rows in `transactions` that became an expense because their type could not be read. */
   unknownTypes: number;
+  /** Rows in `transactions` per currency without a rate; they count one to one until it gets one. */
+  missingRates: Record<string, number>;
 }
 
 /** Lower case without Turkish letters or accents: "TÜR", "Tür" and "tur" are the same. */
-function foldText(s: string): string {
+export function foldText(s: string): string {
   return s.toLowerCase().replace(/ı/g, 'i').normalize('NFD').replace(/[\u0300-\u036f]/g, '');
 }
 
@@ -103,12 +118,12 @@ const CODES = ['TL', ...Object.keys(CURRENCY_SYMBOLS)].join('|');
 const CURRENCY_CODE = new RegExp(`^(${CODES})|(${CODES})$`, 'i');
 
 /** Reads "1.234,56", "1,234.56", "12,5" or "1.234" (thousands) as a positive number; null when it is not a number. */
+/** The text without currency symbols, codes and spaces. */
+export const withoutCurrency = (text: string) => text.replace(/[₺$€£¥\s]/g, '').replace(CURRENCY_CODE, '');
+
 export function parseLocalizedNumber(val: unknown): number | null {
   if (typeof val === 'number') return Number.isFinite(val) ? round2(Math.abs(val)) : null;
-  let s = String(val ?? '')
-    .replace(/[₺$€£¥\s]/g, '')
-    .replace(CURRENCY_CODE, '')
-    .replace(/^[+-]/, '');
+  let s = withoutCurrency(String(val ?? '')).replace(/^[+-]/, '');
 
   if (s.includes(',') && s.includes('.')) {
     // The last separator is the decimal one
@@ -120,6 +135,27 @@ export function parseLocalizedNumber(val: unknown): number | null {
     s = s.replace(/,/g, '.');
   }
   return /^(\d+(\.\d+)?|\.\d+)$/.test(s) ? round2(Number(s)) : null;
+}
+
+/** An amount typed or pasted into a field: "-1.234,56" as a bank writes it, or a sum such as "100+50". */
+export function readAmount(text: string): number | null {
+  const value = parseLocalizedNumber(text.trim().replace(/^−/, '-'));
+  if (value === null) {
+    // "1.000+500": the calculator knows no thousands. A comma in a factor ("1000×1,125") is a decimal one.
+    const numbers = text.replace(/\d[\d.,]*/g, (part, at: number) => {
+      const isFactor = /[*×/÷]\s*$/.test(text.slice(0, at)) || /^\s*[*×/÷]/.test(text.slice(at + part.length));
+      if (isFactor && /^\d+,\d+$/.test(part)) return part;
+      return /^[1-9]\d{0,2}([.,]\d{3})+([.,]\d+)?$/.test(part) ? String(parseLocalizedNumber(part)) : part;
+    });
+    return evaluateCalculatorExpr(numbers);
+  }
+  return /^[-−]/.test(text.trim()) ? -value : value;
+}
+
+/** An exchange rate typed with a comma or a dot, with all its decimals; null when it is not a positive number. */
+export function readRate(text: string): number | null {
+  const rate = /^\d+([.,]\d+)?(e-?\d+)?$/i.test(text.trim()) ? Number(text.trim().replace(',', '.')) : 0;
+  return rate > 0 ? rate : null;
 }
 
 const DAY_MS = 86_400_000;
@@ -164,6 +200,17 @@ function decodeCsv(buffer: ArrayBuffer): string {
   }
 }
 
+/** The first sheet of an .xlsx, .xls or .csv file. */
+export async function readSheet(file: File) {
+  const XLSX = await import('xlsx');
+  const buffer = await file.arrayBuffer();
+  // `raw` keeps CSV cells as text, so SheetJS does not guess dates and numbers in the US format.
+  const wb = file.name.toLowerCase().endsWith('.csv')
+    ? XLSX.read(decodeCsv(buffer), { type: 'string', raw: true })
+    : XLSX.read(buffer, { type: 'array', raw: true });
+  return { XLSX, sheet: wb.Sheets[wb.SheetNames[0]], date1904: Boolean(wb.Workbook?.WBProps?.date1904) };
+}
+
 function duplicateKey(tx: Pick<Transaction, 'date' | 'type' | 'amount' | 'currency' | 'accountId' | 'note'>): string {
   // An older import may have saved the currency as "TL"
   const currency = normalizeCurrency(tx.currency);
@@ -178,14 +225,7 @@ export async function parseMoneyManagerSpreadsheet(
   file: File,
   existing: AppDataSnapshot
 ): Promise<ParsedImportResult> {
-  const XLSX = await import('xlsx');
-  const buffer = await file.arrayBuffer();
-  // `raw` keeps CSV cells as text, so SheetJS does not guess dates and numbers in the US format.
-  const wb = file.name.toLowerCase().endsWith('.csv')
-    ? XLSX.read(decodeCsv(buffer), { type: 'string', raw: true })
-    : XLSX.read(buffer, { type: 'array', raw: true });
-  const date1904 = Boolean(wb.Workbook?.WBProps?.date1904);
-  const sheet = wb.Sheets[wb.SheetNames[0]];
+  const { XLSX, sheet, date1904 } = await readSheet(file);
   const rawRows = XLSX.utils.sheet_to_json<Record<string, unknown>>(sheet, { defval: '' });
 
   const accountsByName = new Map(existing.accounts.map((a) => [nameKey('account', a.name), a]));
@@ -206,6 +246,7 @@ export async function parseMoneyManagerSpreadsheet(
   let skipped = 0;
   let duplicates = 0;
   let unknownTypes = 0;
+  const missingRates: Record<string, number> = {};
 
   // Counted, so two equal coffees in the file are both kept unless both already exist.
   const existingCounts = new Map<string, number>();
@@ -359,6 +400,8 @@ export async function parseMoneyManagerSpreadsheet(
 
     const subCurr = existing.settings.subCurrencies.find((s) => s.code === currency);
     const exchangeRate = currency === existing.settings.mainCurrency ? 1 : subCurr?.rateToMain ?? 1;
+    if (currency !== existing.settings.mainCurrency && !subCurr) missingRates[currency] = (missingRates[currency] ?? 0) + 1;
+    const fee = txType === 'transfer' ? parseLocalizedNumber(normalized.fees ?? normalized.fee ?? normalized.masraf) ?? 0 : 0;
 
     transactions.push({
       id: uid(),
@@ -368,7 +411,7 @@ export async function parseMoneyManagerSpreadsheet(
       currency,
       exchangeRate,
       mainAmount: round2(amount * exchangeRate),
-      feeAmount: 0,
+      feeAmount: round2(Math.abs(fee) * exchangeRate),
       accountId: account.id,
       toAccountId,
       categoryId,
@@ -381,5 +424,5 @@ export async function parseMoneyManagerSpreadsheet(
     });
   }
 
-  return { newAccounts, newCategories, transactions, skipped, duplicates, unknownTypes };
+  return { newAccounts, newCategories, transactions, skipped, duplicates, unknownTypes, missingRates };
 }

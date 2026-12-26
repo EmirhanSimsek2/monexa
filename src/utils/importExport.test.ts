@@ -2,7 +2,7 @@ import { describe, expect, it } from 'vitest';
 import * as XLSX from 'xlsx';
 import type { Transaction } from '../types/finance';
 import { createDefaultSnapshot } from '../data/seedData';
-import { parseFlexibleDate, parseLocalizedNumber, parseMoneyManagerSpreadsheet } from './importExport';
+import { parseFlexibleDate, parseLocalizedNumber, parseMoneyManagerSpreadsheet, readAmount, readRate, toSpreadsheetRows } from './importExport';
 
 describe('parseLocalizedNumber', () => {
   it.each([
@@ -28,6 +28,51 @@ describe('parseLocalizedNumber', () => {
 
   it.each(['', 'abc', '12abc', '1.2.3', null, undefined, NaN, Infinity])('refuses %j', (value) => {
     expect(parseLocalizedNumber(value)).toBeNull();
+  });
+});
+
+describe('readAmount', () => {
+  it('keeps the sign, which parseLocalizedNumber drops', () => {
+    expect(readAmount('-1.234,56')).toBe(-1234.56);
+    expect(readAmount('−50')).toBe(-50);
+    expect(readAmount('1.234,56')).toBe(1234.56);
+  });
+
+  it('adds up a sum and refuses text', () => {
+    expect(readAmount('100+50')).toBe(150);
+    expect(readAmount('1.000+500')).toBe(1500);
+    expect(readAmount('1.250,50+100')).toBe(1350.5);
+    expect(readAmount('1000*0,125')).toBe(125);
+    expect(readAmount('1.000*1,125')).toBe(1125);
+    expect(readAmount('3×1.000')).toBe(3000);
+    expect(readAmount('')).toBeNull();
+    expect(readAmount('abc')).toBeNull();
+  });
+
+  it('reads Turkish thousands and refuses a number with stray dots', () => {
+    expect(readAmount('1.234,50')).toBe(1234.5);
+    expect(readAmount('1.234')).toBe(1234);
+    expect(readAmount('1.500')).toBe(1500); // the amount of a repeat rule was read as 1.5
+    expect(readAmount('1.234.567,89')).toBe(1234567.89);
+    expect(readAmount('12,')).toBe(12);
+    for (const text of ['1.2.3', '1.23.456', '100+1.2.3']) expect(readAmount(text)).toBeNull();
+  });
+
+  it('reads back what the forms show for a saved amount', () => {
+    for (const amount of [0, 1500, 1234.5, -250.75]) expect(readAmount(String(amount).replace('.', ','))).toBe(amount);
+  });
+});
+
+describe('readRate', () => {
+  it('takes a comma or a dot and keeps every decimal', () => {
+    expect(readRate('41,50')).toBe(41.5);
+    expect(readRate(' 0.02437512 ')).toBe(0.02437512);
+    expect(readRate('1.234')).toBe(1.234);
+    expect(readRate('1e-7')).toBe(1e-7);
+  });
+
+  it('refuses what is not a clear positive number', () => {
+    for (const text of ['', '0', '-3', '1.234,5', '41,5 TL', 'abc']) expect(readRate(text)).toBeNull();
   });
 });
 
@@ -214,7 +259,47 @@ describe('parseMoneyManagerSpreadsheet', () => {
       skipped: 2,
       duplicates: 0,
       unknownTypes: 0,
+      missingRates: {},
     });
+  });
+
+  it('counts the rows of every currency without a rate', async () => {
+    const { missingRates } = await parse(
+      csv(HEADER, '2026-12-24,Cash,Food,,,10,Expense,,CHF,', '2026-12-24,Cash,Food,,,5,Expense,,CHF,', '2026-12-24,Cash,Food,,,5,Expense,,USD,')
+    );
+    expect(missingRates).toEqual({ CHF: 2 });
+  });
+
+  it.each(['tr', 'en'] as const)('reads back the transfer fee it has exported (%s)', async (language) => {
+    const XLSX = await import('xlsx');
+    const other = { ...existing.accounts[0], id: 'other', name: 'My Bank' };
+    const transfer: Transaction = {
+      id: 't1',
+      type: 'transfer',
+      date: '2026-12-24T12:00:00.000Z',
+      amount: 100,
+      currency: 'USD',
+      exchangeRate: 35.5,
+      mainAmount: 3550,
+      feeAmount: 71,
+      accountId: cashId,
+      toAccountId: 'other',
+      note: '',
+      isImportant: false,
+      description: '',
+      tags: [],
+      createdAt: '2026-12-24T12:00:00.000Z',
+    };
+    const data = {
+      ...existing,
+      settings: { ...existing.settings, language },
+      accounts: [...existing.accounts, other],
+    };
+    const book = XLSX.utils.book_new();
+    XLSX.utils.book_append_sheet(book, XLSX.utils.json_to_sheet(toSpreadsheetRows({ ...data, transactions: [transfer] })));
+    const bytes = XLSX.write(book, { type: 'array', bookType: 'xlsx' });
+    const { transactions } = await parse(new File([bytes], 'export.xlsx'), data);
+    expect(transactions).toMatchObject([{ type: 'transfer', amount: 100, toAccountId: 'other', feeAmount: 71 }]);
   });
 
   it('counts rows whose type it had to guess', async () => {

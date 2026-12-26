@@ -7,7 +7,7 @@ interface DialogProps {
   onClose: () => void;
   overlayClassName: string;
   className: string;
-  /** Also close when the area around the panel is clicked. */
+  /** Also close when the area around the panel is clicked. Not for a form: people tap there to hide the keyboard. */
   closeOnOverlay?: boolean;
   children: React.ReactNode;
 }

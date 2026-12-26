@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
-import { formatMoney, isInDays, normalizeCurrency, round2, toDayKey } from './format';
+import { readAmount } from './importExport';
+import { evaluateCalculatorExpr, formatDay, formatMoney, formatMonthName, isInDays, normalizeCurrency, round2, toAmountText, toDayKey } from './format';
 
 describe('formatMoney', () => {
   it.each([
@@ -24,6 +25,43 @@ describe('round2', () => {
     [-0, 0],
   ])('rounds %d to %d', (value, expected) => {
     expect(round2(value)).toBe(expected); // toBe tells 0 from -0
+  });
+});
+
+describe('evaluateCalculatorExpr', () => {
+  it.each([
+    ['12,5', 12.5],
+    ['12,', 12], // still being typed
+    [',5', 0.5],
+    ['-5', -5],
+    ['1,5+2×3', 7.5],
+    ['(1+2)×1,125', 3.38],
+    ['100÷3', 33.33],
+  ])('reads %j as %d', (text, value) => {
+    expect(evaluateCalculatorExpr(text)).toBe(value);
+  });
+
+  it.each(['1.2.3', '1,2,3', '1.234,50', '5+1.2.3', '1..2', '.', '', '5+', '5÷0', 'abc'])('refuses %j', (text) => {
+    expect(evaluateCalculatorExpr(text)).toBeNull();
+  });
+});
+
+describe('toAmountText', () => {
+  it.each([
+    [12.5, '12,50'],
+    [12, '12'],
+    [1234.56, '1234,56'],
+    [0.1, '0,10'],
+    [-5.5, '-5,50'],
+  ])('shows %d as %j, which reads back as the same amount', (amount, text) => {
+    expect(toAmountText(amount)).toBe(text);
+    expect(evaluateCalculatorExpr(text)).toBe(amount);
+    expect(readAmount(text)).toBe(amount);
+  });
+
+  it('never shows three decimals, which would read back as thousands', () => {
+    expect(toAmountText(10.126)).toBe('10,13');
+    expect(readAmount(toAmountText(10.126))).toBe(10.13);
   });
 });
 
@@ -57,6 +95,14 @@ describe('days of entries', () => {
     const day = new Date(2026, 11, 24);
     expect(isInDays(new Date(NaN), day)('2026-12-24T12:00:00.000Z')).toBe(false);
     expect(isInDays(day, new Date(NaN))('2026-12-24T12:00:00.000Z')).toBe(false);
+  });
+});
+
+describe('formatDay and formatMonthName', () => {
+  it('name the day in the app language', () => {
+    expect(formatDay('2027-01-05', 'tr')).toBe('5 Oca');
+    expect(formatDay('2027-01-05', 'en', true)).toBe('5 Jan 2027');
+    expect(formatMonthName('2027-01', 'tr')).toBe('Ocak 2027');
   });
 });
 

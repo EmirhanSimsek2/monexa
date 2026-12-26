@@ -10,10 +10,18 @@ export const SYNC_TABLES = [
   'transactions',
   'bookmarks',
   'budgets',
+  'goals',
 ] as const;
 
 export type SyncTable = (typeof SYNC_TABLES)[number];
 type SyncRows = Pick<AppDataSnapshot, SyncTable>;
+
+interface SettingsParts {
+  rest: string;
+  rates: string;
+  /** Empty when no rates were fetched yet. */
+  ratesDate: string;
+}
 
 /**
  * Fingerprints of the last state known to be in the cloud. Comparing local data with it tells a row that was
@@ -25,6 +33,8 @@ export interface SyncBase {
   /** Cloud revision these fingerprints belong to. A push that names an older one is refused. */
   revision: number;
   settings: string;
+  /** The exchange rates and the other settings apart; missing in a base from before the rates were updated daily. */
+  settingsParts?: SettingsParts;
   rows: Record<SyncTable, Record<string, string>>;
 }
 
@@ -105,6 +115,16 @@ function withoutDanglingRefs(snap: AppDataSnapshot): AppDataSnapshot {
     bookmarks: (snap.bookmarks ?? []).map((r) => clean(r, { ...entryRefs, accountId: 'accounts' })),
     // A null category means "overall budget", so the budget of a deleted category is dropped instead.
     budgets: (snap.budgets ?? []).filter((b) => !b.categoryId || ids.categories.has(b.categoryId)),
+    goals: (snap.goals ?? []).map((r) => clean(r, { accountId: 'accounts' })),
+  };
+}
+
+function getSettingsParts(settings: UserSettings): SettingsParts {
+  const currencies = settings.subCurrencies ?? [];
+  return {
+    rest: fingerprint({ ...settings, ratesDate: null, subCurrencies: currencies.map((s) => ({ ...s, rateToMain: 0 })) }),
+    rates: fingerprint(currencies.map((s) => [s.code, s.rateToMain])),
+    ratesDate: settings.ratesDate ?? '',
   };
 }
 
@@ -119,6 +139,7 @@ export function buildBase(userId: string | null, snapshot: AppDataSnapshot, revi
     userId,
     revision,
     settings: fingerprint(snap.settings),
+    settingsParts: getSettingsParts(snap.settings),
     rows: perTable((table) => Object.fromEntries(rowsOf(snap, table).map((r) => [r.id, fingerprint(r)]))),
   };
 }
@@ -190,6 +211,7 @@ export function applyDiffToBase(base: SyncBase, diff: SyncDiff, revision: number
     userId: base.userId,
     revision,
     settings: diff.settings ? fingerprint(diff.settings) : base.settings,
+    settingsParts: diff.settings ? getSettingsParts(diff.settings) : base.settingsParts,
     rows: perTable((table) => {
       const rows = { ...base.rows[table] };
       for (const id of diff.deletes[table]) delete rows[id];
@@ -226,6 +248,41 @@ function mergeNextDate(local: RepeatRule, cloud: RepeatRule | undefined): Repeat
 }
 
 /**
+ * The changed local settings on top of those in the cloud; null when the user has to choose. The rates change by
+ * themselves every day, so they are looked at on their own: a new rate on one side and another setting on the other
+ * side both stay. With the automatic rates off, they count like any other setting.
+ */
+function mergeSettings(local: UserSettings, cloud: UserSettings, base: SyncBase): UserSettings | null {
+  const now = fingerprint(cloud);
+  if (now === base.settings || now === fingerprint(local)) return local;
+  if (local.autoRates === false || cloud.autoRates === false) return null;
+
+  const known = base.settingsParts;
+  const [mine, theirs] = [getSettingsParts(local), getSettingsParts(cloud)];
+  const isMineKept = mine.rest === theirs.rest || theirs.rest === known?.rest;
+  if (!isMineKept && mine.rest !== known?.rest) return null;
+  const [kept, other] = isMineKept ? [local, cloud] : [cloud, local];
+  // A rate says nothing without its main currency
+  if (local.mainCurrency !== cloud.mainCurrency) return kept;
+
+  let ratesFrom: UserSettings;
+  if (mine.rates === theirs.rates || theirs.rates === known?.rates) ratesFrom = local;
+  else if (mine.rates === known?.rates) ratesFrom = cloud;
+  else if (mine.ratesDate !== theirs.ratesDate) ratesFrom = mine.ratesDate > theirs.ratesDate ? local : cloud;
+  // Changed on both sides without a new day: typed by hand
+  else if (mine.ratesDate === (known?.ratesDate ?? '')) return null;
+  else ratesFrom = local;
+  if (ratesFrom === kept) return kept;
+
+  const rates = new Map(other.subCurrencies.map((s) => [s.code, s.rateToMain]));
+  return {
+    ...kept,
+    ratesDate: other.ratesDate,
+    subCurrencies: kept.subCurrencies.map((s) => ({ ...s, rateToMain: rates.get(s.code) ?? s.rateToMain })),
+  };
+}
+
+/**
  * Rows that would lose a change whichever side wins, so the user has to choose. Equal changes on both sides and
  * repeats that both sides generated are no conflict.
  */
@@ -234,7 +291,7 @@ export function findConflicts(cloud: AppDataSnapshot, local: AppDataSnapshot, ba
   const now = buildBase(null, cloud);
   const conflicts: SyncConflict[] = [];
 
-  if (diff.settings && now.settings !== base.settings && now.settings !== fingerprint(diff.settings)) {
+  if (diff.settings && !mergeSettings(diff.settings, cloud.settings, base)) {
     conflicts.push({ key: 'settings', table: 'settings', local: diff.settings, cloud: cloud.settings });
   }
   for (const table of SYNC_TABLES) {
@@ -275,7 +332,10 @@ export function mergeLocalChanges(
   const all = diffSnapshot(base, local);
   const isKept = (table: SyncTable) => (row: { id: string }) => !cloudWins.has(conflictKey(table, row.id));
   const diff: SyncDiff = {
-    settings: cloudWins.has('settings') ? null : all.settings,
+    settings:
+      !all.settings || cloudWins.has('settings')
+        ? null
+        : (mergeSettings(all.settings, cloud.settings, base) ?? all.settings),
     upserts: perTable((table) => rowsOf(all.upserts, table).filter(isKept(table))) as unknown as SyncRows,
     deletes: perTable((table) => all.deletes[table].filter((id) => isKept(table)({ id }))),
     skipped: all.skipped.filter(isKept('transactions')),
@@ -311,6 +371,7 @@ export function mergeLocalChanges(
     transactions: mergeTable(cloud.transactions, upserts.transactions, diff.deletes.transactions),
     bookmarks: mergeTable(cloud.bookmarks, upserts.bookmarks, diff.deletes.bookmarks),
     budgets: mergeTable(cloud.budgets, upserts.budgets, diff.deletes.budgets),
+    goals: mergeTable(cloud.goals, upserts.goals, diff.deletes.goals),
   };
 
   // A transaction may use an account that the other side deleted: keep the account, not lose the entry.

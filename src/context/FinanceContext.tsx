@@ -6,6 +6,7 @@ import type {
   Bookmark,
   Budget,
   Category,
+  Goal,
   RepeatRule,
   Tag,
   Transaction,
@@ -18,6 +19,7 @@ import {
   OWNER_ID,
   fetchCloudRevision,
   fetchCloudSnapshot,
+  fetchRates,
   getSessionState,
   isSignedOutError,
   isStaleRevisionError,
@@ -31,13 +33,28 @@ import {
   buildInstallmentTransactions,
   computeAccountsSummary,
   convertMainCurrency,
-  expandDueRepeatRules,
+  editRepeatRule,
   resumeRepeatRule,
+  withAccount,
+  withAccountAmounts,
+  withSettings,
   type AccountsSummary,
+  type RepeatRuleChanges,
 } from '../utils/accounting';
 import { removeCategory } from '../utils/categories';
-import { removeAccount, withTagNames } from '../utils/edits';
+import {
+  removeAccount,
+  withBulkChanges,
+  withDueRepeats,
+  withEditedBookmark,
+  withImported,
+  withTagNames,
+  withTag,
+  type BulkChanges,
+} from '../utils/edits';
 import { toDateOnly, uid } from '../utils/format';
+import { withGoal } from '../utils/goals';
+import type { ParsedImportResult } from '../utils/importExport';
 import {
   clearPasscodeFailures,
   getPasscodeWaitMs,
@@ -46,7 +63,9 @@ import {
   recordPasscodeFailure,
   verifyPasscode,
 } from '../utils/passcode';
-import { fillMissingLists, repairSnapshot, withBudget } from '../utils/repair';
+import { removePlanPreferences } from '../utils/planPreferences';
+import { needsRates, withRates } from '../utils/rates';
+import { readSavedData, repairSnapshot, withBudget } from '../utils/repair';
 import {
   applyDiffToBase,
   buildBase,
@@ -55,7 +74,6 @@ import {
   emptyBase,
   findConflicts,
   isEmptyDiff,
-  isSyncBase,
   mergeLocalChanges,
   type SyncBase,
   type SyncConflict,
@@ -121,11 +139,7 @@ function readSavedStore(): Store | null {
     const raw = localStorage.getItem(LOCAL_STORAGE_KEY);
     if (raw) {
       const { _sync, ...saved } = JSON.parse(raw) as AppDataSnapshot & { _sync?: unknown };
-      if (saved.settings) {
-        const { data, missing } = fillMissingLists(saved);
-        // With its old base, a list that was lost here would look deleted and be removed from the cloud.
-        return { data, base: !missing.length && isSyncBase(_sync) ? _sync : null };
-      }
+      if (saved.settings) return readSavedData(saved, _sync);
     }
   } catch {
     // ignore corrupted local storage
@@ -149,25 +163,6 @@ function hasRecordsMissingFrom(cloud: AppDataSnapshot, local: AppDataSnapshot): 
   return (Object.keys(localRows) as Array<keyof typeof localRows>).some((table) =>
     Object.keys(localRows[table]).some((id) => !(id in rows[table]))
   );
-}
-
-/** Adds the entries of repeat rules that are due; the same object when nothing is. */
-function withDueRepeats(data: AppDataSnapshot): AppDataSnapshot {
-  // A rule whose account is gone would create entries that no account shows and the cloud refuses.
-  const accountIds = new Set(data.accounts.map((a) => a.id));
-  const runnable = data.repeatRules.filter(
-    ({ template }) =>
-      accountIds.has(template.accountId) && (!template.toAccountId || accountIds.has(template.toAccountId))
-  );
-  if (!runnable.length) return data;
-  const { updatedRules, newTransactions } = expandDueRepeatRules(runnable, data.transactions, data.settings);
-  if (newTransactions.length === 0) return data;
-  const updatedById = new Map(updatedRules.map((r) => [r.id, r]));
-  return {
-    ...data,
-    repeatRules: data.repeatRules.map((r) => updatedById.get(r.id) ?? r),
-    transactions: [...newTransactions, ...data.transactions],
-  };
 }
 
 interface FinanceContextValue {
@@ -219,9 +214,14 @@ interface FinanceContextValue {
   ) => void;
   updateTransaction: (tx: Transaction) => void;
   deleteTransaction: (id: string, deleteInstallmentGroup?: boolean) => void;
+  /** Finished rows, as the comparison with a bank file makes them. */
+  addTransactions: (transactions: Transaction[]) => void;
+  changeTransactions: (ids: ReadonlySet<string>, changes: BulkChanges) => void;
+  deleteTransactions: (ids: ReadonlySet<string>) => void;
 
   // Bookmarks
   addBookmark: (bm: Omit<Bookmark, 'id' | 'sortOrder'>) => void;
+  updateBookmark: (bm: Bookmark) => void;
   deleteBookmark: (id: string) => void;
 
   // Accounts & Groups
@@ -242,13 +242,18 @@ interface FinanceContextValue {
   upsertBudget: (budget: Budget) => void;
   deleteBudget: (id: string) => void;
 
+  // Goals
+  upsertGoal: (goal: Goal) => void;
+  deleteGoal: (id: string) => void;
+
   // Repeat Rules
   toggleRepeatRule: (id: string) => void;
+  updateRepeatRule: (id: string, changes: RepeatRuleChanges) => void;
   deleteRepeatRule: (id: string) => void;
 
   // Backup / Import
   importFullSnapshot: (snap: AppDataSnapshot) => void;
-  mergeImportedData: (accounts: Account[], categories: Category[], transactions: Transaction[]) => void;
+  mergeImportedData: (imported: ParsedImportResult) => void;
   completeReset: () => void;
   localCopies: LocalCopy[];
   deleteLocalCopy: (savedAt: string) => void;
@@ -286,6 +291,8 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const [sessionExpired, setSessionExpired] = useState(() => getSessionState() === 'expired');
   /** Cloud data that waits for the user's answer about the conflicts; the base stays the old one until then. */
   const [pendingCloud, setPendingCloud] = useState<PendingCloud | null>(null);
+  /** Counts the cloud loads; the exchange rates wait for the first, so they never compete with newer settings. */
+  const [loadCount, setLoadCount] = useState(0);
   const [localCopies, setLocalCopies] = useState<LocalCopy[]>(loadLocalCopies);
   const [unsavedCopy, setUnsavedCopy] = useState<LocalCopy | null>(null);
   const hasCloudData = store.base?.userId === OWNER.id;
@@ -302,6 +309,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const syncQueueRef = useRef<Promise<void>>(Promise.resolve());
   const pendingLoadRef = useRef<string | null>(null);
   const loadFailedRef = useRef(false);
+  const triedRatesDayRef = useRef<string | null>(null);
   const pendingCloudRef = useRef<PendingCloud | null>(null);
   const unsavedCopyRef = useRef<LocalCopy | null>(null);
 
@@ -399,6 +407,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
           prev.base?.userId === userId ? mergeLocalChanges(snapshot, prev.data, prev.base, cloudWins) : snapshot;
         return { data: withDueRepeats(merged), base: buildBase(userId, snapshot, revision) };
       });
+      setLoadCount((n) => n + 1);
     },
     [holdCloud]
   );
@@ -580,6 +589,24 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     return () => document.removeEventListener('visibilitychange', onVisibilityChange);
   }, [user, enqueueSync, readStore, loadFromCloud]);
 
+  // Exchange rates of the day, tried once per day and app start
+  useEffect(() => {
+    const today = toDateOnly(new Date());
+    if (!user || !loadCount || triedRatesDayRef.current === today || !needsRates(data, today)) return;
+    // Old settings with new rates would look like a change of this device. A load that succeeds comes back here.
+    const mustWait = () =>
+      !userIdRef.current || Boolean(pendingLoadRef.current) || loadFailedRef.current || Boolean(pendingCloudRef.current);
+    if (mustWait()) return;
+    triedRatesDayRef.current = today;
+    fetchRates().then(
+      (perUsd) => {
+        if (mustWait()) triedRatesDayRef.current = null;
+        else setData((prev) => (needsRates(prev, today) ? withSettings(prev, withRates(prev.settings, perUsd, today)) : prev));
+      },
+      (err) => console.warn('Exchange rates are not available', err)
+    );
+  }, [user, loadCount, pendingCloud, data, setData]);
+
   // Add the repeats of a new day while the app stays open. Timers sleep in the background, so also look on return.
   useEffect(() => {
     let day = toDateOnly(new Date());
@@ -688,22 +715,20 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       const fresh = createDefaultSnapshot();
       const next: Store = { data: fresh, base: buildBase(null, fresh) };
       localStorage.removeItem(LOCAL_COPIES_KEY);
+      removePlanPreferences();
       setLocalCopies([]);
       holdUnsavedCopy(null);
+      // Unlike a save, this cannot fail on a full storage; the effect saves `next` later
       localStorage.removeItem(LOCAL_STORAGE_KEY);
       storeRef.current = next; // a save before the next render must not bring the old data back
       setStore(next);
-      saveNow();
       return 0;
     },
-    [user, signOut, saveNow, readStore, loadFromCloud, pushToCloud, holdUnsavedCopy]
+    [user, signOut, readStore, loadFromCloud, pushToCloud, holdUnsavedCopy]
   );
 
   const updateSettings = useCallback((patch: Partial<UserSettings>) => {
-    setData((prev) => ({
-      ...prev,
-      settings: { ...prev.settings, ...patch },
-    }));
+    setData((prev) => withSettings(prev, { ...prev.settings, ...patch }));
   }, []);
 
   const changeMainCurrency = useCallback((code: string, rate: number) => {
@@ -712,10 +737,11 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
 
   const addTransaction = useCallback(
     (
-      tx: Omit<Transaction, 'id' | 'createdAt'>,
+      entry: Omit<Transaction, 'id' | 'createdAt'>,
       options?: { installmentMonths?: number; repeatRule?: Omit<RepeatRule, 'id'> | null }
     ) => {
       setData((prev) => {
+        const tx = withAccountAmounts(entry, prev);
         let added: Transaction[] = [];
         let nextRepeatRules = prev.repeatRules;
 
@@ -753,7 +779,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   const updateTransaction = useCallback((tx: Transaction) => {
     setData((prev) => ({
       ...prev,
-      transactions: prev.transactions.map((t) => (t.id === tx.id ? tx : t)),
+      transactions: prev.transactions.map((t) => (t.id === tx.id ? withAccountAmounts(tx, prev, t) : t)),
     }));
   }, []);
 
@@ -774,11 +800,27 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     });
   }, []);
 
+  const addTransactions = useCallback((transactions: Transaction[]) => {
+    setData((prev) => withImported(prev, { newAccounts: [], newCategories: [], transactions }));
+  }, []);
+
+  const changeTransactions = useCallback((ids: ReadonlySet<string>, changes: BulkChanges) => {
+    setData((prev) => withBulkChanges(prev, ids, changes));
+  }, []);
+
+  const deleteTransactions = useCallback((ids: ReadonlySet<string>) => {
+    setData((prev) => ({ ...prev, transactions: prev.transactions.filter((t) => !ids.has(t.id)) }));
+  }, []);
+
   const addBookmark = useCallback((bm: Omit<Bookmark, 'id' | 'sortOrder'>) => {
     setData((prev) => ({
       ...prev,
       bookmarks: [...prev.bookmarks, { ...bm, id: uid(), sortOrder: prev.bookmarks.length }],
     }));
+  }, []);
+
+  const updateBookmark = useCallback((bm: Bookmark) => {
+    setData((prev) => withEditedBookmark(prev, bm));
   }, []);
 
   const deleteBookmark = useCallback((id: string) => {
@@ -789,15 +831,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const upsertAccount = useCallback((account: Account) => {
-    setData((prev) => {
-      const exists = prev.accounts.some((a) => a.id === account.id);
-      return {
-        ...prev,
-        accounts: exists
-          ? prev.accounts.map((a) => (a.id === account.id ? account : a))
-          : [...prev.accounts, account],
-      };
-    });
+    setData((prev) => withAccount(prev, account));
   }, []);
 
   const deleteAccount = useCallback((id: string) => {
@@ -833,13 +867,7 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const upsertTag = useCallback((tag: Tag) => {
-    setData((prev) => {
-      const exists = prev.tags.some((t) => t.id === tag.id);
-      return {
-        ...prev,
-        tags: exists ? prev.tags.map((t) => (t.id === tag.id ? tag : t)) : [...prev.tags, tag],
-      };
-    });
+    setData((prev) => withTag(prev, tag));
   }, []);
 
   const deleteTag = useCallback((id: string) => {
@@ -860,6 +888,14 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
     }));
   }, []);
 
+  const upsertGoal = useCallback((goal: Goal) => {
+    setData((prev) => withGoal(prev, goal));
+  }, []);
+
+  const deleteGoal = useCallback((id: string) => {
+    setData((prev) => ({ ...prev, goals: prev.goals.filter((g) => g.id !== id) }));
+  }, []);
+
   const toggleRepeatRule = useCallback((id: string) => {
     setData((prev) =>
       withDueRepeats({
@@ -867,6 +903,15 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
         repeatRules: prev.repeatRules.map((r) =>
           r.id !== id ? r : r.active ? { ...r, active: false } : resumeRepeatRule(r)
         ),
+      })
+    );
+  }, []);
+
+  const updateRepeatRule = useCallback((id: string, changes: RepeatRuleChanges) => {
+    setData((prev) =>
+      withDueRepeats({
+        ...prev,
+        repeatRules: prev.repeatRules.map((r) => (r.id === id ? editRepeatRule(r, changes) : r)),
       })
     );
   }, []);
@@ -879,23 +924,18 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
   }, []);
 
   const importFullSnapshot = useCallback((snap: AppDataSnapshot) => {
+    triedRatesDayRef.current = null; // the rates of a backup are old
     setData(repairSnapshot(snap));
   }, []);
 
   const mergeImportedData = useCallback(
-    (accounts: Account[], categories: Category[], transactions: Transaction[]) => {
-      setData((prev) => ({
-        ...prev,
-        accounts: [...prev.accounts, ...accounts],
-        categories: [...prev.categories, ...categories],
-        transactions: [...transactions, ...prev.transactions],
-      }));
-    },
+    (imported: ParsedImportResult) => setData((prev) => withImported(prev, imported)),
     []
   );
 
   const completeReset = useCallback(() => {
     const data = createDefaultSnapshot();
+    triedRatesDayRef.current = null;
     // Signed in: the old records count as deleted, also in the cloud. Otherwise this is an untouched start again.
     setStore((prev) => ({ data, base: prev.base?.userId ? prev.base : buildBase(null, data) }));
   }, []);
@@ -939,7 +979,11 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       addTransaction,
       updateTransaction,
       deleteTransaction,
+      addTransactions,
+      changeTransactions,
+      deleteTransactions,
       addBookmark,
+      updateBookmark,
       deleteBookmark,
       upsertAccount,
       deleteAccount,
@@ -950,7 +994,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       deleteTag,
       upsertBudget,
       deleteBudget,
+      upsertGoal,
+      deleteGoal,
       toggleRepeatRule,
+      updateRepeatRule,
       deleteRepeatRule,
       importFullSnapshot,
       mergeImportedData,
@@ -981,7 +1028,11 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       addTransaction,
       updateTransaction,
       deleteTransaction,
+      addTransactions,
+      changeTransactions,
+      deleteTransactions,
       addBookmark,
+      updateBookmark,
       deleteBookmark,
       upsertAccount,
       deleteAccount,
@@ -992,7 +1043,10 @@ export const FinanceProvider: React.FC<{ children: React.ReactNode }> = ({ child
       deleteTag,
       upsertBudget,
       deleteBudget,
+      upsertGoal,
+      deleteGoal,
       toggleRepeatRule,
+      updateRepeatRule,
       deleteRepeatRule,
       importFullSnapshot,
       mergeImportedData,

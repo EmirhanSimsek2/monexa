@@ -29,6 +29,8 @@ const TABLES = {
     'exchange_rate',
     'main_amount',
     'fee_amount',
+    'account_amount',
+    'to_amount',
     'account_id',
     'to_account_id',
     'category_id',
@@ -59,6 +61,7 @@ const TABLES = {
     'sort_order',
   ],
   budgets: ['id', 'category_id', 'period', 'amount'],
+  goals: ['id', 'name', 'target_amount', 'saved_amount', 'target_date', 'account_id', 'sort_order'],
 };
 const SETTINGS_COLUMNS = [
   'id',
@@ -73,6 +76,8 @@ const SETTINGS_COLUMNS = [
   'alarm_enabled',
   'alarm_time',
   'copy_paste_enabled',
+  'auto_rates',
+  'rates_date',
 ];
 const TABLE_NAMES = Object.keys(TABLES) as Array<keyof typeof TABLES>;
 
@@ -93,7 +98,7 @@ const OWNER_DAY = `COALESCE(date(date, '+${OWNER_UTC_OFFSET_HOURS} hours'), subs
  * request. `tags` has to be there, because `readSnapshot` parses it.
  */
 const BALANCE_COLUMNS = `type, ${OWNER_DAY} || 'T12:00:00.000Z' AS date, amount, currency, exchange_rate, main_amount,
-  fee_amount, account_id, to_account_id, '[]' AS tags`;
+  fee_amount, account_amount, to_amount, account_id, to_account_id, '[]' AS tags`;
 
 /** Rows plus the revision they belong to; the batch is one transaction, so they always match. */
 export async function readRows(env: Env, transactions: TransactionFilter | 'balances' = 'all'): Promise<CloudState> {
@@ -122,8 +127,14 @@ export async function readRows(env: Env, transactions: TransactionFilter | 'bala
 export const readState = async (env: Env): Promise<Response> => reply(await readRows(env));
 
 /** One statement per table, so rows may refer to each other in any order: SQLite checks references when it ends. */
-function upsert(env: Env, table: string, columns: string[], rows: unknown[]): D1PreparedStatement {
-  const updates = columns.filter((c) => c !== 'id').map((c) => `${c} = excluded.${c}`);
+function upsert(
+  env: Env,
+  table: string,
+  columns: string[],
+  rows: unknown[],
+  updated = columns
+): D1PreparedStatement {
+  const updates = updated.filter((c) => c !== 'id').map((c) => `${c} = excluded.${c}`);
   // `WHERE true` keeps SQLite from reading ON CONFLICT as a join condition
   return env.DB.prepare(
     `INSERT INTO ${table} (${columns.join(', ')})
@@ -195,7 +206,11 @@ export async function writeRows(
       'UPDATE app_meta SET revision = CASE revision WHEN ? THEN revision + 1 ELSE -1 END RETURNING revision'
     ).bind(baseRevision),
   ];
-  if (settings) statements.push(upsert(env, 'user_settings', SETTINGS_COLUMNS, [{ ...settings, id: 1 }]));
+  if (settings) {
+    // An older app that is still open does not send the newer columns, and must not clear them
+    const sent = SETTINGS_COLUMNS.filter((c) => c in settings);
+    statements.push(upsert(env, 'user_settings', SETTINGS_COLUMNS, [{ ...settings, id: 1 }], sent));
+  }
   for (const table of TABLE_NAMES) {
     const rows = upserts.get(table);
     if (!rows) continue;

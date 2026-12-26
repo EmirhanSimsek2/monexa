@@ -13,9 +13,12 @@ const REQUIRED_FIELDS: Record<SyncTable, Record<string, 'string' | 'number'>> = 
   transactions: { type: 'string', currency: 'string', accountId: 'string', amount: 'number', mainAmount: 'number' },
   bookmarks: { type: 'string', currency: 'string', amount: 'number' },
   budgets: { amount: 'number' },
+  goals: { name: 'string', targetAmount: 'number', savedAmount: 'number' },
 };
 const REQUIRED_TEMPLATE_FIELDS = { type: 'string', currency: 'string', accountId: 'string', amount: 'number' } as const;
 
+const FREQUENCIES: unknown[] = ['daily', 'weekly', 'biweekly', 'monthly', 'yearly'];
+const GROUP_TYPES: unknown[] = ['cash', 'bank', 'card', 'savings', 'other'];
 const ENTRY_TYPES: unknown[] = ['income', 'expense', 'transfer'];
 
 type Row = Record<string, unknown>;
@@ -89,7 +92,7 @@ export function parseBackup(text: string, current: UserSettings): BackupResult {
       ids.add(row.id);
       const field = wrongField(row, REQUIRED_FIELDS[table]);
       if (field) return problem(field);
-      for (const key of ['exchangeRate', 'feeAmount']) {
+      for (const key of ['exchangeRate', 'feeAmount', 'accountAmount', 'toAmount']) {
         if (row[key] !== undefined && row[key] !== null && !isType(row[key], 'number')) return problem(key);
       }
       if (table === 'accounts' && !isCurrency(row.currency)) return problem('currency');
@@ -97,7 +100,11 @@ export function parseBackup(text: string, current: UserSettings): BackupResult {
         const wrongValue = wrongEntryValue(row);
         if (wrongValue) return problem(wrongValue);
       }
+      if (table === 'accountGroups' && !GROUP_TYPES.includes(row.groupType)) return problem('groupType');
       if (table === 'repeatRules') {
+        if (!FREQUENCIES.includes(row.frequency)) return problem('frequency');
+        const interval = row.intervalCount ?? 1;
+        if (!Number.isInteger(interval) || Number(interval) < 1) return problem('intervalCount');
         const templateField = isObject(row.template)
           ? (wrongField(row.template, REQUIRED_TEMPLATE_FIELDS) ?? wrongEntryValue(row.template))
           : '';
@@ -121,12 +128,17 @@ export function parseBackup(text: string, current: UserSettings): BackupResult {
     feeAmount: row.feeAmount ?? 0,
   }));
   lists.bookmarks = lists.bookmarks?.map(withTexts);
-  lists.repeatRules = lists.repeatRules?.map((row) => ({ ...row, template: withTexts(row.template as Row) }));
+  lists.repeatRules = lists.repeatRules?.map((row) => ({
+    ...row,
+    intervalCount: row.intervalCount ?? 1,
+    template: withTexts(row.template as Row),
+  }));
 
   const settings: UserSettings = {
     ...current,
     monthlyStartDay: 1,
     subCurrencies: [],
+    ratesDate: undefined, // that of the file, or none: its rates are not today's
     ...file.settings,
     passcodeHash: current.passcodeHash,
   };

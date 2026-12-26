@@ -1,5 +1,14 @@
+import type { RepeatFrequency } from '../types/finance';
 import type { SyncTable } from '../utils/sync';
 import type { TranslationKey } from './translations';
+
+export const FREQUENCY_LABELS = {
+  daily: 'freqDaily',
+  weekly: 'freqWeekly',
+  biweekly: 'freqBiweekly',
+  monthly: 'freqMonthly',
+  yearly: 'freqYearly',
+} as const satisfies Record<RepeatFrequency, TranslationKey>;
 
 export const TABLE_LABELS: Record<SyncTable | 'settings', TranslationKey> = {
   settings: 'settingsTitle',
@@ -11,6 +20,7 @@ export const TABLE_LABELS: Record<SyncTable | 'settings', TranslationKey> = {
   transactions: 'transaction',
   bookmarks: 'bookmark',
   budgets: 'budgetTab',
+  goals: 'goal',
 };
 
 /** Fields shown by name when two versions of a record differ, in this order. */
@@ -22,6 +32,7 @@ export const FIELD_LABELS: Record<string, TranslationKey> = {
   currency: 'currency',
   accountId: 'account',
   toAccountId: 'to',
+  toAmount: 'receivedAmount',
   categoryId: 'category',
   subcategoryId: 'subcategory',
   note: 'note',
@@ -32,10 +43,15 @@ export const FIELD_LABELS: Record<string, TranslationKey> = {
   settlementDay: 'settlementDay',
   paymentDay: 'paymentDay',
   includeInTotals: 'includeInTotals',
+  targetAmount: 'goalTarget',
+  savedAmount: 'goalSaved',
+  targetDate: 'goalDate',
   mainCurrency: 'mainCurrencySetting',
   monthlyStartDay: 'monthlyStartDate',
   language: 'languageSetting',
   theme: 'styleSetting',
+  carryOver: 'budgetCarry',
+  autoRates: 'autoRates',
 };
 
 const BACKUP_LABELS: Record<string, TranslationKey> = {
@@ -45,6 +61,8 @@ const BACKUP_LABELS: Record<string, TranslationKey> = {
   groupId: 'accountGroup',
   groupType: 'accountGroup',
   frequency: 'repeatFreq',
+  intervalCount: 'repeatFreq',
+  accountAmount: 'amount',
   mainAmount: 'amount',
   exchangeRate: 'rate',
   feeAmount: 'fees',

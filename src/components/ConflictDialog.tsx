@@ -60,7 +60,7 @@ export const ConflictDialog: React.FC<{ onLater: () => void }> = ({ onLater }) =
       <h2 className="text-base font-bold">{t('conflictTitle')}</h2>
       <p className="text-xs text-secondary">{t('conflictInfo')}</p>
       {conflicts.length > 1 && (
-        <div className="flex gap-4 text-xs text-[#4a90e2]">
+        <div className="flex gap-4 text-xs text-income">
           <button type="button" onClick={() => setAll('local')} className="hover:underline cursor-pointer">
             {t('conflictAllLocal')}
           </button>
@@ -96,7 +96,7 @@ export const ConflictDialog: React.FC<{ onLater: () => void }> = ({ onLater }) =
                       <label
                         key={side}
                         className={`p-2.5 rounded-lg border text-xs cursor-pointer min-w-0 break-words has-[:focus-visible]:outline-2 ${
-                          checked ? 'border-[#ef5350] bg-[#ef5350]/10' : 'subtle-border'
+                          checked ? 'border-expense bg-expense/10' : 'subtle-border'
                         }`}
                       >
                         <input
@@ -109,7 +109,7 @@ export const ConflictDialog: React.FC<{ onLater: () => void }> = ({ onLater }) =
                         <span className="block font-semibold mb-1">
                           {t(side === 'local' ? 'conflictLocal' : 'conflictCloud')}
                         </span>
-                        {!row && <span className="block text-[#ef5350]">{t('conflictDeleted')}</span>}
+                        {!row && <span className="block text-expense">{t('conflictDeleted')}</span>}
                         {row && !(side === 'local' ? cloud : local) && (
                           <span className="block text-secondary">{t('conflictChanged')}</span>
                         )}
@@ -142,7 +142,7 @@ export const ConflictDialog: React.FC<{ onLater: () => void }> = ({ onLater }) =
           type="button"
           disabled={!isComplete}
           onClick={apply}
-          className="flex-1 py-2.5 rounded-xl bg-[#ef5350] text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
+          className="flex-1 py-2.5 rounded-xl bg-expense-fill text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
         >
           {t('save')}
         </button>

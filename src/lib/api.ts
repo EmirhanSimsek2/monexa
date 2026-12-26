@@ -1,6 +1,7 @@
 import type { Account, AppDataSnapshot, Category } from '../types/finance';
 import { CLOUD_TABLES, readSnapshot, toSettingsRow, type CloudState } from '../utils/cloudRows';
 import { toReceiptImage } from '../utils/photo';
+import type { RatesPerUsd } from '../utils/rates';
 import { getReceiptCategories, type ScannedReceipt } from '../utils/receipts';
 import {
   SYNC_TABLES,
@@ -106,9 +107,13 @@ export async function login(password: string): Promise<LoginResult> {
 }
 
 /** This device stays signed in; the others have to sign in again. */
-export async function changePassword(current: string, next: string): Promise<LoginResult | 'signed_out'> {
+export async function changePassword(
+  current: string,
+  next: string,
+  disconnectClaude: boolean
+): Promise<LoginResult | 'signed_out'> {
   try {
-    await requestJson('PUT', '/api/password', { current, next });
+    await requestJson('PUT', '/api/password', { current, next, disconnectClaude });
     return 'ok';
   } catch (err) {
     return isSignedOutError(err) ? 'signed_out' : toLoginResult(err);
@@ -128,6 +133,10 @@ export async function fetchCloudSnapshot(): Promise<{ revision: number; snapshot
 export async function fetchCloudRevision(): Promise<number> {
   return (await request<{ revision: number }>('GET', '/api/session')).revision;
 }
+
+/** Today's rates, for the main currency and gold. */
+export const fetchRates = async (): Promise<RatesPerUsd> =>
+  (await request<{ rates: RatesPerUsd }>('GET', '/api/rates')).rates;
 
 /** What Claude may do through the custom connector. */
 export type ConnectorLevel = 'off' | 'read' | 'write' | 'full';
@@ -203,7 +212,10 @@ export async function pushCloudChanges(
       settings: rows.find((r) => !r.table)?.row ?? null,
       upserts,
       deletes: deletes
-        ? Object.fromEntries(SYNC_TABLES.map((table) => [CLOUD_TABLES[table].name, deletes[table]]))
+        ? // An older Worker refuses a table that it does not know, so only name those with something to delete
+          Object.fromEntries(
+            SYNC_TABLES.filter((table) => deletes[table].length).map((table) => [CLOUD_TABLES[table].name, deletes[table]])
+          )
         : {},
     });
     revision = answer.revision;

@@ -74,7 +74,7 @@ async function takeReading(env: Env): Promise<boolean> {
 }
 
 /** Models answer as text or as a ready object, some of them in the OpenAI form. */
-function readAnswer(output: unknown): Record<string, unknown> | null {
+export function readAnswer(output: unknown): Record<string, unknown> | null {
   const { response, choices } = (output ?? {}) as {
     response?: unknown;
     choices?: Array<{ message?: { content?: unknown } }>;
@@ -93,7 +93,7 @@ interface ReceiptItem {
   categoryId: string | null;
 }
 
-function readItems(lines: unknown, categories: CategoryChoice[]): ReceiptItem[] {
+export function readItems(lines: unknown, categories: CategoryChoice[]): ReceiptItem[] {
   if (!Array.isArray(lines)) return [];
   return lines.slice(0, MAX_ITEMS).flatMap((line) => {
     const [, amountText, category, name] = /^\s*(-?\d+(?:\.\d+)?)\s*\|\s*(\d+)\s*\|(.*)$/s.exec(String(line)) ?? [];
@@ -106,7 +106,7 @@ function readItems(lines: unknown, categories: CategoryChoice[]): ReceiptItem[] 
 const sum = (items: ReceiptItem[]): number => Math.round(items.reduce((s, i) => s + i.amount * 100, 0)) / 100;
 
 /** The model sometimes counts the tax line although the prices contain the tax; the total shows which is right. */
-function withoutIncludedTax(items: ReceiptItem[], total: number | null): ReceiptItem[] {
+export function withoutIncludedTax(items: ReceiptItem[], total: number | null): ReceiptItem[] {
   const goods = items.filter((item) => !/^(top(lam)?\s*)?(kdv|vat|tax)\b/i.test(item.name));
   return goods.length < items.length && sum(items) !== total && sum(goods) === total ? goods : items;
 }

@@ -9,22 +9,27 @@ import {
 import { useFinance } from '../context/FinanceContext';
 import { useT } from '../i18n/translations';
 import type { StatsPeriodMode, StatsSubTab, Transaction } from '../types/finance';
+import { TRANSFER_FEE_CATEGORY, getFlow, toStatEntries } from '../utils/accounting';
 import { clickable } from '../utils/a11y';
+import { getBudgetPace, getBudgetStatuses, type BudgetStatus } from '../utils/budgets';
 import {
   formatMoney,
   formatMonthTitle,
   getFinancialMonthOf,
   getFinancialMonthRange,
   isInDays,
+  formatWhole,
   round2,
   toDateOnly,
   toDayKey,
   uid,
 } from '../utils/format';
+import { BudgetSuggestDialog } from './BudgetSuggestDialog';
+import { readAmount } from '../utils/importExport';
 import { Dialog } from './Dialog';
 
 export const StatsTab: React.FC = () => {
-  const { data, upsertBudget, deleteBudget } = useFinance();
+  const { data, upsertBudget, deleteBudget, updateSettings } = useFinance();
   const t = useT(data.settings.language);
   const lang = data.settings.language;
 
@@ -49,6 +54,9 @@ export const StatsTab: React.FC = () => {
   const [drilldown, setDrilldown] = useState<{ title: string; items: Transaction[] } | null>(null);
   const [editingBudgetCatId, setEditingBudgetCatId] = useState<string | null | undefined>(undefined);
   const [budgetAmountInput, setBudgetAmountInput] = useState('');
+  /** An empty field or 0 removes the budget; null: not a number, so nothing is saved. */
+  const budgetAmount = budgetAmountInput.trim() ? readAmount(budgetAmountInput) : 0;
+  const [isSuggesting, setIsSuggesting] = useState(false);
 
   const catMap = useMemo(() => new Map(data.categories.map((c) => [c.id, c])), [data.categories]);
 
@@ -82,7 +90,7 @@ export const StatsTab: React.FC = () => {
 
   const periodTxs = useMemo(() => {
     const isInPeriod = isInDays(dateRange.start, dateRange.end);
-    return data.transactions.filter((tx) => tx.type !== 'transfer' && isInPeriod(tx.date));
+    return toStatEntries(data.transactions.filter((tx) => isInPeriod(tx.date)));
   }, [data.transactions, dateRange]);
 
   const totalIncome = useMemo(
@@ -106,11 +114,12 @@ export const StatsTab: React.FC = () => {
     const map = new Map<string, { catId: string; name: string; icon: string; color: string; amount: number; items: Transaction[] }>();
     for (const tx of activeTxs) {
       const cat = tx.categoryId ? catMap.get(tx.categoryId) : undefined;
-      const key = cat?.id ?? 'uncategorized';
+      const isFee = tx.categoryId === TRANSFER_FEE_CATEGORY;
+      const key = cat?.id ?? (isFee ? TRANSFER_FEE_CATEGORY : 'uncategorized');
       const existing = map.get(key) ?? {
         catId: key,
-        name: cat?.name ?? t('uncategorized'),
-        icon: cat?.icon ?? '📌',
+        name: cat?.name ?? t(isFee ? 'transferFees' : 'uncategorized'),
+        icon: cat?.icon ?? (isFee ? '🔁' : '📌'),
         color: cat?.color ?? '#71717a',
         amount: 0,
         items: [],
@@ -126,7 +135,8 @@ export const StatsTab: React.FC = () => {
   const noteStats = useMemo(() => {
     const map = new Map<string, { note: string; count: number; amount: number; items: Transaction[] }>();
     for (const tx of activeTxs) {
-      const key = tx.note.trim() || (tx.categoryId ? catMap.get(tx.categoryId)?.name ?? '—' : '—');
+      const isFee = tx.categoryId === TRANSFER_FEE_CATEGORY;
+      const key = isFee ? t('transferFees') : tx.note.trim() || (tx.categoryId ? catMap.get(tx.categoryId)?.name ?? '—' : '—');
       const cur = map.get(key) ?? { note: key, count: 0, amount: 0, items: [] };
       cur.count += 1;
       cur.amount += tx.mainAmount;
@@ -136,7 +146,7 @@ export const StatsTab: React.FC = () => {
     return Array.from(map.values()).sort((a, b) =>
       noteSortBy === 'count' ? b.count - a.count || b.amount - a.amount : b.amount - a.amount
     );
-  }, [activeTxs, catMap, noteSortBy]);
+  }, [activeTxs, catMap, noteSortBy, lang]);
 
   // 6-month trend data
   const trendBars = useMemo(() => {
@@ -149,8 +159,9 @@ export const StatsTab: React.FC = () => {
       let exp = 0;
       for (const tx of data.transactions) {
         if (isInMonth(tx.date)) {
-          if (tx.type === 'income') inc += tx.mainAmount;
-          else if (tx.type === 'expense') exp += tx.mainAmount;
+          const { income, expense } = getFlow(tx);
+          inc += income;
+          exp += expense;
         }
       }
       bars.push({
@@ -222,10 +233,22 @@ export const StatsTab: React.FC = () => {
   };
 
   // Budget calculations
-  const overallBudget = data.budgets.find((b) => b.categoryId === null)?.amount ?? 0;
-  const overallPct = overallBudget > 0 ? Math.round((totalExpense / overallBudget) * 100) : 0;
+  const budgets = useMemo(
+    () => (subTab === 'budget' ? new Map(getBudgetStatuses(data, year, month).map((b) => [b.categoryId, b])) : new Map()),
+    [subTab, data, year, month]
+  ) as Map<string | null, BudgetStatus>;
+  const overall = budgets.get(null);
+  const overallBudget = overall?.amount ?? 0;
+  const overallAvailable = overall?.available ?? 0;
+  const toPercent = (spent: number, available: number) =>
+    available > 0 ? Math.round((spent / available) * 100) : spent > 0 ? 101 : 0;
+  const overallPct = overall ? toPercent(totalExpense, overallAvailable) : 0;
   // Negative when the budget is exceeded; without a budget there is nothing to exceed
-  const overallRemaining = overallBudget > 0 ? round2(overallBudget - totalExpense) : 0;
+  const overallRemaining = overall?.left ?? 0;
+  const pace = overall && getBudgetPace(overall, year, month, data.settings.monthlyStartDay);
+  const money = (value: number) => formatMoney(value, data.settings.mainCurrency, data.settings.subCurrencies);
+  const carriedText = ({ carried }: BudgetStatus) =>
+    carried !== 0 && `${carried > 0 ? '+' : ''}${money(carried)} ${t('budgetCarried')}`;
   const todayMarkerPct = useMemo(() => {
     const totalMs = dateRange.end.getTime() - dateRange.start.getTime();
     if (totalMs <= 0) return 50;
@@ -252,7 +275,7 @@ export const StatsTab: React.FC = () => {
                 onClick={() => setSubTab(id)}
                 className={`py-1.5 rounded-lg transition cursor-pointer ${
                   subTab === id
-                    ? 'bg-[#ef5350] text-white shadow-xs'
+                    ? 'bg-expense-fill text-white shadow-xs'
                     : 'text-secondary hover:text-primary'
                 }`}
               >
@@ -313,31 +336,33 @@ export const StatsTab: React.FC = () => {
           </div>
         )}
 
-        {/* Income vs Exp Switcher */}
-        <div className="grid grid-cols-2 text-center text-sm -mx-4">
-          <button
-            type="button"
-            onClick={() => setTxTypeFilter('income')}
-            className={`py-2 border-b-2 transition cursor-pointer ${
-              txTypeFilter === 'income'
-                ? 'border-[#4a90e2] text-primary font-semibold'
-                : 'border-transparent text-muted'
-            }`}
-          >
-            {t('income')} {formatMoney(totalIncome, data.settings.mainCurrency, data.settings.subCurrencies)}
-          </button>
-          <button
-            type="button"
-            onClick={() => setTxTypeFilter('expense')}
-            className={`py-2 border-b-2 transition cursor-pointer ${
-              txTypeFilter === 'expense'
-                ? 'border-[#ef5350] text-primary font-semibold'
-                : 'border-transparent text-muted'
-            }`}
-          >
-            {t('expShort')} {formatMoney(totalExpense, data.settings.mainCurrency, data.settings.subCurrencies)}
-          </button>
-        </div>
+        {/* Income vs Exp Switcher; budgets are for expenses only */}
+        {subTab !== 'budget' && (
+          <div className="grid grid-cols-2 text-center text-sm -mx-4">
+            <button
+              type="button"
+              onClick={() => setTxTypeFilter('income')}
+              className={`py-2 border-b-2 transition cursor-pointer ${
+                txTypeFilter === 'income'
+                  ? 'border-income text-primary font-semibold'
+                  : 'border-transparent text-muted'
+              }`}
+            >
+              {t('income')} {formatMoney(totalIncome, data.settings.mainCurrency, data.settings.subCurrencies)}
+            </button>
+            <button
+              type="button"
+              onClick={() => setTxTypeFilter('expense')}
+              className={`py-2 border-b-2 transition cursor-pointer ${
+                txTypeFilter === 'expense'
+                  ? 'border-expense text-primary font-semibold'
+                  : 'border-transparent text-muted'
+              }`}
+            >
+              {t('expShort')} {formatMoney(totalExpense, data.settings.mainCurrency, data.settings.subCurrencies)}
+            </button>
+          </div>
+        )}
       </div>
 
       {/* Body */}
@@ -350,7 +375,7 @@ export const StatsTab: React.FC = () => {
                   <div className="text-xs font-semibold text-muted mb-3">
                     {t('periodTrend')} (6 {t('months')})
                   </div>
-                  <div className="flex items-end justify-between gap-3 h-44 pt-4">
+                  <div className="flex items-end justify-between gap-1 sm:gap-3 pt-4">
                     {trendBars.map((b) => {
                       const maxVal = Math.max(
                         1,
@@ -359,20 +384,25 @@ export const StatsTab: React.FC = () => {
                       const incH = Math.round((b.income / maxVal) * 100);
                       const expH = Math.round((b.expense / maxVal) * 100);
                       return (
-                        <div key={b.label} className="flex-1 flex flex-col items-center gap-1.5 h-full justify-end">
+                        <div key={b.label} className="flex-1 min-w-0 flex flex-col items-center gap-1.5">
                           <div className="w-full flex items-end justify-center gap-1 h-32">
                             <div
                               style={{ height: `${Math.max(4, incH)}%` }}
-                              className="w-3 rounded-t bg-[#4a90e2]"
+                              className="w-3 rounded-t bg-income"
                               title={`${t('income')}: ${b.income}`}
                             />
                             <div
                               style={{ height: `${Math.max(4, expH)}%` }}
-                              className="w-3 rounded-t bg-[#ef5350]"
+                              className="w-3 rounded-t bg-expense"
                               title={`${t('expense')}: ${b.expense}`}
                             />
                           </div>
                           <span className="text-[11px] text-secondary capitalize">{b.label}</span>
+                          {/* A finger cannot open the tooltips of the bars */}
+                          <span className="text-[10px] sm:text-[11px] leading-tight text-center">
+                            <span className="block text-income">{formatWhole(b.income)}</span>
+                            <span className="block text-expense">{formatWhole(b.expense)}</span>
+                          </span>
                         </div>
                       );
                     })}
@@ -483,7 +513,7 @@ export const StatsTab: React.FC = () => {
               <div className="flex items-center justify-between">
                 <div>
                   <div className="text-xs text-muted">{t('remainingMonthly')}</div>
-                  <div className={`text-2xl font-bold mt-0.5 ${overallRemaining < 0 ? 'text-[#ef5350]' : ''}`}>
+                  <div className={`text-2xl font-bold mt-0.5 ${overallRemaining < 0 ? 'text-expense' : ''}`}>
                     {formatMoney(overallRemaining, data.settings.mainCurrency, data.settings.subCurrencies)}
                   </div>
                 </div>
@@ -491,7 +521,7 @@ export const StatsTab: React.FC = () => {
                   type="button"
                   onClick={() => {
                     setEditingBudgetCatId(null);
-                    setBudgetAmountInput(String(overallBudget));
+                    setBudgetAmountInput(String(overallBudget).replace('.', ','));
                   }}
                   className="px-3 py-1.5 rounded-xl elevated-bg border subtle-border text-xs font-medium text-secondary hover:text-primary cursor-pointer"
                 >
@@ -505,7 +535,7 @@ export const StatsTab: React.FC = () => {
                   <div
                     style={{ width: `${Math.min(100, overallPct)}%` }}
                     className={`h-full rounded-lg transition-all ${
-                      overallPct > 100 ? 'bg-[#ef5350]' : 'bg-[#4a90e2]'
+                      overallPct > 100 ? 'bg-expense' : 'bg-income'
                     }`}
                   />
                   <div
@@ -519,11 +549,43 @@ export const StatsTab: React.FC = () => {
                   </div>
                 </div>
                 <div className="flex items-center justify-between text-xs text-muted">
-                  <span>{formatMoney(overallBudget, data.settings.mainCurrency, data.settings.subCurrencies)}</span>
-                  <span className="text-[#4a90e2]">{formatMoney(totalExpense, data.settings.mainCurrency, data.settings.subCurrencies, false)}</span>
+                  <span>{money(overallAvailable)}</span>
+                  <span className="text-income">{formatMoney(totalExpense, data.settings.mainCurrency, data.settings.subCurrencies, false)}</span>
                   <span>{overallPct}%</span>
                 </div>
+                {overall && carriedText(overall) && <div className="text-xs text-muted">{carriedText(overall)}</div>}
+                {pace && (
+                  <div className="text-xs text-secondary">
+                    {t('budgetPace')
+                      .replace('{n}', String(pace.daysLeft))
+                      .replace('{week}', money(pace.perWeek))
+                      .replace('{day}', money(pace.perDay))}
+                    {pace.isFast && <div className="text-amber-300 light:text-amber-800">{t('budgetFast')}</div>}
+                  </div>
+                )}
               </div>
+            </div>
+
+            <div className="surface-bg rounded-2xl px-4 py-3 border subtle-border flex flex-wrap items-center gap-3">
+              <label className="flex flex-1 basis-56 items-start gap-3 text-sm cursor-pointer">
+                <input
+                  type="checkbox"
+                  checked={data.settings.carryOver}
+                  onChange={(e) => updateSettings({ carryOver: e.target.checked })}
+                  className="w-4 h-4 mt-0.5 accent-expense"
+                />
+                <span>
+                  {t('budgetCarry')}
+                  <span className="block text-xs text-muted">{t('budgetCarryInfo')}</span>
+                </span>
+              </label>
+              <button
+                type="button"
+                onClick={() => setIsSuggesting(true)}
+                className="px-3 py-1.5 rounded-xl elevated-bg border subtle-border text-xs font-medium text-secondary hover:text-primary cursor-pointer"
+              >
+                {t('budgetSuggest')}
+              </button>
             </div>
 
             {/* Per-category budgets */}
@@ -534,14 +596,15 @@ export const StatsTab: React.FC = () => {
                   const spent = periodTxs
                     .filter((tx) => tx.type === 'expense' && tx.categoryId === cat.id)
                     .reduce((s, tx) => s + tx.mainAmount, 0);
-                  const bgt = data.budgets.find((b) => b.categoryId === cat.id)?.amount ?? 0;
-                  const pct = bgt > 0 ? Math.round((spent / bgt) * 100) : 0;
+                  const status = budgets.get(cat.id);
+                  const bgt = status?.amount ?? 0;
+                  const pct = status ? toPercent(spent, status.available) : 0;
                   return (
                     <div
                       key={cat.id}
                       {...clickable(() => {
                         setEditingBudgetCatId(cat.id);
-                        setBudgetAmountInput(String(bgt));
+                        setBudgetAmountInput(String(bgt).replace('.', ','));
                       })}
                       className="px-4 py-3 hover:bg-tint cursor-pointer space-y-1.5"
                     >
@@ -556,7 +619,7 @@ export const StatsTab: React.FC = () => {
                           </span>
                           {bgt > 0 && (
                             <span className="text-xs text-muted ml-1">
-                              / {formatMoney(bgt, data.settings.mainCurrency, data.settings.subCurrencies, false)} ({pct}%)
+                              / {formatMoney(status?.available ?? 0, data.settings.mainCurrency, data.settings.subCurrencies, false)} ({pct}%)
                             </span>
                           )}
                         </div>
@@ -566,11 +629,12 @@ export const StatsTab: React.FC = () => {
                           <div
                             style={{ width: `${Math.min(100, pct)}%` }}
                             className={`h-full rounded-full ${
-                              pct > 100 ? 'bg-[#ef5350]' : 'bg-[#4a90e2]'
+                              pct > 100 ? 'bg-expense' : 'bg-income'
                             }`}
                           />
                         </div>
                       )}
+                      {status && carriedText(status) && <div className="text-xs text-muted">{carriedText(status)}</div>}
                     </div>
                   );
                 })}
@@ -594,7 +658,7 @@ export const StatsTab: React.FC = () => {
                   aria-pressed={noteSortBy === column}
                   onClick={() => setNoteSortBy(column)}
                   className={`${position} flex items-center gap-1 cursor-pointer ${
-                    noteSortBy === column ? 'text-[#ef5350]' : 'hover:text-primary'
+                    noteSortBy === column ? 'text-expense' : 'hover:text-primary'
                   }`}
                 >
                   {noteSortBy === column && <ArrowUpDown className="w-3.5 h-3.5" />}
@@ -643,7 +707,7 @@ export const StatsTab: React.FC = () => {
                 setShowPeriodSheet(false);
               }}
               className={`w-full flex items-center justify-between px-4 py-3 rounded-xl text-sm cursor-pointer ${
-                periodMode === mode ? 'text-[#ef5350] bg-[#ef5350]/10 font-semibold' : 'hover:bg-tint'
+                periodMode === mode ? 'text-expense bg-expense/10 font-semibold' : 'hover:bg-tint'
               }`}
             >
               <span>{label}</span>
@@ -682,7 +746,7 @@ export const StatsTab: React.FC = () => {
                   <div className="font-medium">{tx.note || drilldown.title}</div>
                   <div className="text-xs text-muted">{toDayKey(tx.date)}</div>
                 </div>
-                <span className={tx.type === 'income' ? 'text-[#4a90e2]' : 'text-[#ef5350]'}>
+                <span className={tx.type === 'income' ? 'text-income' : 'text-expense'}>
                   {formatMoney(tx.mainAmount, data.settings.mainCurrency, data.settings.subCurrencies)}
                 </span>
               </div>
@@ -691,18 +755,21 @@ export const StatsTab: React.FC = () => {
         </Dialog>
       )}
 
+      {isSuggesting && <BudgetSuggestDialog onClose={() => setIsSuggesting(false)} />}
+
       {/* Budget Edit Modal */}
       {editingBudgetCatId !== undefined && (
         <Dialog
           label={t('budgetSetting')}
           onClose={() => setEditingBudgetCatId(undefined)}
-          closeOnOverlay
           overlayClassName="fixed inset-0 z-50 bg-black/65 flex items-center justify-center p-4"
           className="w-full max-w-xs surface-bg rounded-2xl p-4 space-y-3 border subtle-border"
         >
           <div className="text-sm font-semibold">{t('budgetSetting')}</div>
           <input
-            type="number"
+            type="text"
+            inputMode="decimal"
+            aria-label={t('amount')}
             value={budgetAmountInput}
             onChange={(e) => setBudgetAmountInput(e.target.value)}
             className="w-full px-3 py-2 rounded-xl input-bg text-sm outline-none"
@@ -718,8 +785,9 @@ export const StatsTab: React.FC = () => {
             </button>
             <button
               type="button"
+              disabled={budgetAmount === null || budgetAmount < 0}
               onClick={() => {
-                const amt = round2(Math.max(0, Number.parseFloat(budgetAmountInput) || 0));
+                const amt = budgetAmount ?? 0;
                 const existing = data.budgets.find((b) => b.categoryId === editingBudgetCatId);
                 if (amt > 0) {
                   upsertBudget({
@@ -733,7 +801,7 @@ export const StatsTab: React.FC = () => {
                 }
                 setEditingBudgetCatId(undefined);
               }}
-              className="flex-1 py-2 rounded-xl bg-[#ef5350] text-white text-sm font-semibold cursor-pointer"
+              className="flex-1 py-2 rounded-xl bg-expense-fill text-white text-sm font-semibold cursor-pointer disabled:opacity-50"
             >
               {t('save')}
             </button>
