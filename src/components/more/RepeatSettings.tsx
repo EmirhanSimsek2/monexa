@@ -4,6 +4,7 @@ import { useFinance } from '../../context/FinanceContext';
 import { FREQUENCY_LABELS } from '../../i18n/dataLabels';
 import { useT } from '../../i18n/translations';
 import type { RepeatRule } from '../../types/finance';
+import { formatMoney } from '../../utils/format';
 import { RepeatRuleDialog } from '../RepeatRuleDialog';
 
 /** The repeat rules: pause, edit and delete. */
@@ -25,7 +26,8 @@ export const RepeatSettings: React.FC = () => {
             <div className="min-w-0">
               <div className="text-sm font-medium">{rule.template.note || t(FREQUENCY_LABELS[rule.frequency])}</div>
               <div className="text-xs text-muted">
-                {t(FREQUENCY_LABELS[rule.frequency])} · {t('nextDate')}: {rule.nextDate} · {rule.template.amount} {rule.template.currency}
+                {t(FREQUENCY_LABELS[rule.frequency])} · {t('nextDate')}: {rule.nextDate} ·{' '}
+                {formatMoney(rule.template.amount, rule.template.currency, data.settings.subCurrencies)}
                 {rule.endDate && ` · ${t('repeatEndDate')}: ${rule.endDate}`}
               </div>
             </div>

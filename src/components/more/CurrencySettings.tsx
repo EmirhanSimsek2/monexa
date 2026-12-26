@@ -29,7 +29,7 @@ export const MainCurrencySettings: React.FC<{ onClose: () => void }> = ({ onClos
     const rate = readRate(newMainRate);
     if (!newMainCode || !rate) return;
     const message = t('mainCurrencyConfirm')
-      .replace('{code}', newMainCode)
+      .replaceAll('{code}', newMainCode)
       .replace('{rate}', String(rate))
       .replace('{old}', data.settings.mainCurrency);
     if (!window.confirm(message)) return;
